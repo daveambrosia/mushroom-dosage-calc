@@ -36,13 +36,17 @@ class ADC_Shortcode {
 	 * @return string Calculator HTML output.
 	 */
 	public static function render( $atts ) {
+		// The calculator uses one set of document IDs and one shared JS state.
+		if ( wp_scripts()->get_data( 'adc-calculator', 'adc_rendered' ) === get_current_blog_id() ) {
+			return '<p class="adc-duplicate-notice">' . esc_html__( 'Only one dosage calculator can be displayed per page.', 'ambrosia-dosage-calc' ) . '</p>';
+		}
+
 		// Render-time enqueue: covers shortcode placements that
 		// has_shortcode(post_content) cannot see (widgets, blocks, FSE
 		// templates, page builders). Without this, the markup rendered but
 		// wp_add_inline_script() below silently no-opped on the unregistered
 		// handle and the calculator was completely inert. Idempotent when the
 		// wp_enqueue_scripts pass already enqueued everything.
-		adc()->enqueue_calculator_assets();
 
 		// Load all settings once (avoids 12+ individual get_option calls)
 		$s = ADC_DB::get_settings();
@@ -81,6 +85,11 @@ class ADC_Shortcode {
 			$atts[ $key ] = filter_var( $atts[ $key ], FILTER_VALIDATE_BOOLEAN );
 		}
 
+		// A shortcode can hide submission controls but cannot override site policy.
+		$atts['allow_submit'] = $atts['allow_submit'] && ( $s['allow_submit'] ?? true );
+		adc()->enqueue_calculator_assets( false, $atts['template'] );
+		wp_scripts()->add_data( 'adc-calculator', 'adc_rendered', get_current_blog_id() );
+
 		// Legacy theme attribute (kept for backward compatibility, not used for styling)
 		$theme = sanitize_key( $atts['theme'] );
 		// Note: Legacy $theme_class removed in v2.12.50; templates use data-template attribute
@@ -94,12 +103,13 @@ class ADC_Shortcode {
 			ADC_VERSION . '-t3'
 		);
 
-		// Determine initial tab from URL param (t=e for edibles, t=m for mushrooms)
+		// A sole enabled panel wins over both the URL and the configured default.
+		$has_tabs = $atts['show_mushrooms'] && $atts['show_edibles'];
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- read-only display filter.
 		$url_tab = isset( $_GET['t'] ) ? sanitize_text_field( wp_unslash( $_GET['t'] ) ) : '';
-		if ( 'e' === $url_tab && $atts['show_edibles'] ) {
+		if ( $atts['show_edibles'] && ( ! $has_tabs || 'e' === $url_tab ) ) {
 			$initial_tab = 'edibles';
-		} elseif ( 'm' === $url_tab && $atts['show_mushrooms'] ) {
+		} elseif ( $atts['show_mushrooms'] && ( ! $has_tabs || 'm' === $url_tab ) ) {
 			$initial_tab = 'mushrooms';
 		} else {
 			$initial_tab = $atts['default_tab'];
@@ -182,9 +192,10 @@ class ADC_Shortcode {
 		ob_start();
 		?>
 		<div class="adc-calculator<?php echo $is_edibles ? ' adc-tab-edibles' : ''; ?>" id="adc-calculator" data-template="<?php echo esc_attr( $template ); ?>"<?php echo $theme_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- HTML attributes verified during generation. ?>>
-			<?php // Hash-based tab override (runs on DOMContentLoaded, no document.write) ?>
+			<?php if ( $has_tabs ) : ?>
 			<script>document.addEventListener('DOMContentLoaded',function(){var h=location.hash,c=document.getElementById('adc-calculator');if(!c)return;if(h==='#edibles'){c.classList.add('adc-tab-edibles')}else if(h==='#mushrooms'){c.classList.remove('adc-tab-edibles')}var isE=c.classList.contains('adc-tab-edibles'),m=document.getElementById('adc-tab-mushrooms'),e=document.getElementById('adc-tab-edibles');if(m&&e){m.classList.toggle('active',!isE);e.classList.toggle('active',isE);m.setAttribute('aria-selected',!isE);e.setAttribute('aria-selected',isE);m.tabIndex=isE?-1:0;e.tabIndex=isE?0:-1}});</script>
 			
+			<?php endif; ?>
 			<a href="#adc-input-section" class="adc-skip-link">Skip to calculator inputs</a>
 			
 			<header class="adc-header">
@@ -193,7 +204,7 @@ class ADC_Shortcode {
 			</header>
 			
 			<div class="adc-tab-container">
-			<?php if ( $atts['show_mushrooms'] && $atts['show_edibles'] ) : ?>
+			<?php if ( $has_tabs ) : ?>
 			<div class="adc-tabs" role="tablist" aria-label="Calculator type">
 				<button type="button" role="tab" class="adc-tab<?php echo $is_edibles ? '' : ' active'; ?>" id="adc-tab-mushrooms" aria-selected="<?php echo $is_edibles ? 'false' : 'true'; ?>" aria-controls="adc-content-mushrooms" tabindex="<?php echo $is_edibles ? '-1' : '0'; ?>">🍄 Mushrooms</button>
 				<button type="button" role="tab" class="adc-tab<?php echo $is_edibles ? ' active' : ''; ?>" id="adc-tab-edibles" aria-selected="<?php echo $is_edibles ? 'true' : 'false'; ?>" aria-controls="adc-content-edibles" tabindex="<?php echo $is_edibles ? '0' : '-1'; ?>">🍫 Edibles</button>
@@ -253,7 +264,11 @@ class ADC_Shortcode {
 
 				<?php if ( $atts['show_mushrooms'] ) : ?>
 				<!-- Mushroom Strain -->
-				<div class="adc-input-group adc-box adc-mushroom-input" id="adc-content-mushrooms" role="tabpanel" aria-labelledby="adc-tab-mushrooms" data-collapsible data-section="strain" data-collapse-mode="select-only">
+				<div class="adc-input-group adc-box adc-mushroom-input" id="adc-content-mushrooms"
+					<?php
+					if ( $has_tabs ) :
+						?>
+					role="tabpanel" aria-labelledby="adc-tab-mushrooms"<?php endif; ?> data-collapsible data-section="strain" data-collapse-mode="select-only">
 					<label for="adc-strain-select">Mushroom Strain</label>
 					<select id="adc-strain-select" class="adc-select">
 						<option value="" disabled selected>Select a strain...</option>
@@ -270,7 +285,11 @@ class ADC_Shortcode {
 				
 				<?php if ( $atts['show_edibles'] ) : ?>
 				<!-- Edible Product -->
-				<div class="adc-input-group adc-box adc-edible-input" id="adc-content-edibles" role="tabpanel" aria-labelledby="adc-tab-edibles" data-collapsible data-section="edible-product" data-collapse-mode="select-only">
+				<div class="adc-input-group adc-box adc-edible-input" id="adc-content-edibles"
+					<?php
+					if ( $has_tabs ) :
+						?>
+					role="tabpanel" aria-labelledby="adc-tab-edibles"<?php endif; ?> data-collapsible data-section="edible-product" data-collapse-mode="select-only">
 					<label for="adc-edible-select">Edible Product</label>
 					<select id="adc-edible-select" class="adc-select">
 						<option value="" disabled selected>Select an edible...</option>
@@ -368,8 +387,8 @@ class ADC_Shortcode {
 				<p class="adc-version">v<?php echo esc_html( ADC_VERSION ); ?></p>
 			</footer>
 			
-			<?php echo self::strain_modal(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- HTML built by safe strain_modal() method. ?>
-			<?php echo self::edible_modal(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- HTML built by safe edible_modal() method. ?>
+			<?php echo self::strain_modal( $atts['allow_submit'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- HTML built by safe strain_modal() method. ?>
+			<?php echo self::edible_modal( $atts['allow_submit'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- HTML built by safe edible_modal() method. ?>
 			
 		</div>
 		<?php
@@ -403,28 +422,31 @@ class ADC_Shortcode {
 	 * @return string HTML for the compound input grid.
 	 */
 	private static function compound_inputs( $type ) {
-		$compounds  = ADC_Constants::COMPOUNDS;
-		$unit       = ( 'edible' === $type ) ? 'mcg/piece' : '';
+		$unit       = ( 'edible' === $type ) ? 'mcg/package' : 'mcg/g';
 		$wrapper_id = "adc-custom-{$type}-wrapper";
+		$prefix     = wp_unique_id( 'adc-inline-' );
 
 		$unit_label = ( 'edible' === $type ) ? '(total mcg for package)' : '(mcg per gram)';
 		$html       = "<div class=\"adc-custom-wrapper\" id=\"{$wrapper_id}\" style=\"display:none;\"><p class=\"adc-custom-unit-label\">{$unit_label}</p><div class=\"adc-custom-grid\">";
-		foreach ( $compounds as $c ) {
-			$label       = ucfirst( $c );
+		foreach ( ADC_Constants::COMPOUND_LABELS as $c => $label ) {
+			$id          = "{$prefix}-{$c}";
 			$placeholder = ( 'psilocybin' === $c ) ? '5000' : '0';
-			$html       .= "<div class=\"adc-custom-input\"><label>{$label}</label><input type=\"number\" data-compound=\"{$c}\" placeholder=\"{$placeholder}\" min=\"0\"></div>";
+			$html       .= "<div class=\"adc-custom-input\"><label for=\"{$id}\">{$label} <span class=\"adc-visually-hidden\">({$unit})</span></label><input id=\"{$id}\" type=\"number\" data-compound=\"{$c}\" placeholder=\"{$placeholder}\" min=\"0\"></div>";
 		}
 		if ( 'edible' === $type ) {
-			$html .= '<div class="adc-custom-input"><label>Pieces/Package</label><input type="number" data-field="piecesPerPackage" placeholder="10" min="1"></div>';
+			$html .= "<div class=\"adc-custom-input\"><label for=\"{$prefix}-pieces\">Pieces/Package</label><input id=\"{$prefix}-pieces\" type=\"number\" data-field=\"piecesPerPackage\" placeholder=\"10\" min=\"1\"></div>";
 		}
 		$html .= '</div></div>';
 		return $html;
 	}
 
 	/**
-	 * Strain modal HTML
+	 * Strain modal HTML.
+	 *
+	 * @param bool $allow_submit Whether to show the submission action.
 	 */
-	private static function strain_modal() {
+	private static function strain_modal( $allow_submit ) {
+		$submit    = $allow_submit ? '<button type="button" class="adc-btn adc-btn-secondary" data-action="submit-strain" title="Submit this strain for review">Submit</button>' : '';
 		$compounds = ADC_Constants::COMPOUND_LABELS;
 
 		$fields = '';
@@ -471,7 +493,7 @@ class ADC_Shortcode {
         </div>
         <div class="adc-modal-footer">
             <button type="button" class="adc-btn adc-btn-secondary" data-action="close-strain-modal">Cancel</button>
-            <button type="button" class="adc-btn adc-btn-secondary" data-action="submit-strain" title="Submit this strain for review">Submit</button>
+            {$submit}
             <button type="button" class="adc-btn adc-btn-secondary" data-adc-modal-generate-qr="strain">Generate QR</button>
             <button type="button" class="adc-btn adc-btn-primary" data-action="save-strain">Save</button>
         </div>
@@ -481,9 +503,12 @@ HTML;
 	}
 
 	/**
-	 * Edible modal HTML
+	 * Edible modal HTML.
+	 *
+	 * @param bool $allow_submit Whether to show the submission action.
 	 */
-	private static function edible_modal() {
+	private static function edible_modal( $allow_submit ) {
+		$submit    = $allow_submit ? '<button type="button" class="adc-btn adc-btn-secondary" data-action="submit-edible" title="Submit this edible for review">Submit</button>' : '';
 		$compounds = ADC_Constants::COMPOUND_LABELS;
 
 		$fields = '';
@@ -535,7 +560,7 @@ HTML;
         </div>
         <div class="adc-modal-footer">
             <button type="button" class="adc-btn adc-btn-secondary" data-action="close-edible-modal">Cancel</button>
-            <button type="button" class="adc-btn adc-btn-secondary" data-action="submit-edible" title="Submit this edible for review">Submit</button>
+            {$submit}
             <button type="button" class="adc-btn adc-btn-secondary" data-adc-modal-generate-qr="edible">Generate QR</button>
             <button type="button" class="adc-btn adc-btn-primary" data-action="save-edible">Save</button>
         </div>

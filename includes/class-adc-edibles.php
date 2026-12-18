@@ -206,16 +206,15 @@ class ADC_Edibles {
 	}
 
 	/**
-	 * Create a new edible
+	 * Validate a row without writing or changing caches. Sheets stages a full catalog
+	 * with the same defaults, sanitization and validation as individual saves.
 	 *
-	 * @param array $data Edible data.
-	 * @return int|WP_Error Insert ID on success, WP_Error on failure.
+	 * @param array      $data     Values to save.
+	 * @param array|null $existing Current database row for an update, null for an insert.
+	 * @return array|WP_Error Database fields or a validation error.
 	 */
-	public static function create( $data ) {
-		global $wpdb;
-		$table = ADC_DB::table( 'edibles' );
-
-		$defaults = array(
+	public static function prepare_for_save( $data, $existing = null ) {
+		$defaults = $existing ?? array(
 			'short_code'         => '',
 			'name'               => '',
 			'brand'              => '',
@@ -238,22 +237,39 @@ class ADC_Edibles {
 
 		$data = wp_parse_args( $data, $defaults );
 
-		// Generate short code if not provided
-		if ( empty( $data['short_code'] ) ) {
+		if ( null === $existing && empty( $data['short_code'] ) ) {
 			$data['short_code'] = ADC_DB::generate_short_code( 'edible', $data['name'] );
 		}
 
-		// Sanitize
 		$data = self::sanitize( $data );
 
-		// Validate
-		$validation = self::validate( $data );
+		$validation = self::validate( $data, $existing['id'] ?? null );
 		if ( is_wp_error( $validation ) ) {
 			return $validation;
 		}
 
-		// Insert (exclude generated column)
-		unset( $data['mg_per_piece'] );
+		if ( null !== $existing ) {
+			$data['updated_at'] = current_time( 'mysql' );
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Create a new edible
+	 *
+	 * @param array $data Edible data.
+	 * @return int|WP_Error Insert ID on success, WP_Error on failure.
+	 */
+	public static function create( $data ) {
+		global $wpdb;
+		$table = ADC_DB::table( 'edibles' );
+
+		$data = self::prepare_for_save( $data );
+		if ( is_wp_error( $data ) ) {
+			return $data;
+		}
+
 		$result = $wpdb->insert( $table, $data );
 
 		if ( false === $result ) {
@@ -287,23 +303,10 @@ class ADC_Edibles {
 			return new WP_Error( 'not_found', 'Edible not found' );
 		}
 
-		// Merge with existing
-		$data = wp_parse_args( $data, $existing );
-
-		// Sanitize
-		$data = self::sanitize( $data );
-
-		// Validate
-		$validation = self::validate( $data, $id );
-		if ( is_wp_error( $validation ) ) {
-			return $validation;
+		$data = self::prepare_for_save( $data, $existing );
+		if ( is_wp_error( $data ) ) {
+			return $data;
 		}
-
-		// Remove ID and generated columns from data
-		unset( $data['id'] );
-		unset( $data['created_at'] );
-		unset( $data['mg_per_piece'] );
-		$data['updated_at'] = current_time( 'mysql' );
 
 		$result = $wpdb->update( $table, $data, array( 'id' => $id ) );
 

@@ -72,3 +72,27 @@ describe('localStorage helpers', () => {
 		}
 	});
 });
+
+describe('BUG-021 unavailable and malformed maker stores', () => {
+	const key = 'adc_maker_qr_v1';
+	const record = { type: 'strain', fields: { name: 'Valid', psilocybin: 1 }, url: '/?d=t_s~n_Valid~pb_1' };
+	it('handles a throwing getter without reporting a successful save', () => {
+		const blocked = { get localStorage() { throw new Error('blocked'); } };
+		expect(MakerQR.loadLocalList(blocked)).toEqual([]);
+		expect(() => MakerQR.saveToLocalList(record, blocked)).toThrow(/storage/i);
+	});
+	it.each(['null', '[]', '{bad', '{"records":{}}'])('does not overwrite unreadable storage %s', raw => {
+		localStorage.setItem(key, raw);
+		expect(MakerQR.loadLocalList()).toEqual([]);
+		expect(() => MakerQR.saveToLocalList(record)).toThrow(/storage/i);
+		expect(localStorage.getItem(key)).toBe(raw);
+	});
+	it('keeps unrelated entries intact when one record is malformed', () => {
+		const valid = { ...record, id: 'valid', status: 'local' };
+		localStorage.setItem(key, JSON.stringify({ records: [null, {}, valid] }));
+		expect(MakerQR.loadLocalList()).toEqual([valid]);
+		MakerQR.markAsSubmitted('valid');
+		expect(MakerQR.loadLocalList()[0].status).toBe('submitted');
+		expect(JSON.parse(localStorage.getItem(key)).records.slice(0, 2)).toEqual([null, {}]);
+	});
+});

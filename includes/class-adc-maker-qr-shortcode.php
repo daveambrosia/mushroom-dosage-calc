@@ -41,22 +41,27 @@ class ADC_Maker_QR_Shortcode {
 	/**
 	 * Render the maker QR page.
 	 *
-	 * @param array $atts Shortcode attributes (none used in v1).
+	 * @param array $atts Shortcode attributes.
 	 * @return string HTML.
 	 */
 	public static function render( $atts = array() ) {
-		$atts = shortcode_atts( array(), $atts, self::TAG );
+		if ( wp_scripts()->get_data( 'adc-maker-qr-page', 'adc_rendered' ) === get_current_blog_id() ) {
+			return '<p class="adc-duplicate-notice">' . esc_html__( 'Only one QR maker can be displayed per page.', 'ambrosia-dosage-calc' ) . '</p>';
+		}
+		$atts         = shortcode_atts( array( 'allow_submit' => true ), $atts, self::TAG );
+		$allow_submit = ADC_DB::get_setting( 'allow_submit', true ) && filter_var( $atts['allow_submit'], FILTER_VALIDATE_BOOLEAN );
 		// Render-time enqueue: covers shortcode placements that
 		// has_shortcode(post_content) cannot see (widgets, blocks, FSE
 		// templates). Idempotent when the wp_enqueue_scripts pass already ran.
 		adc()->enqueue_calculator_assets( true );
+		wp_scripts()->add_data( 'adc-maker-qr-page', 'adc_rendered', get_current_blog_id() );
 		ob_start();
 		?>
 		<div class="adc-maker-qr" data-adc-maker-qr>
 			<header class="adc-maker-qr__header">
 				<h2><?php esc_html_e( 'Generate a QR code for your product', 'ambrosia-dosage-calc' ); ?></h2>
 				<p class="adc-maker-qr__intro">
-					<?php esc_html_e( 'Enter your product details to create a QR code anyone can scan to open the dosage calculator with your data pre-filled. Your codes save in your browser and remain useful even if you do not submit them to the church.', 'ambrosia-dosage-calc' ); ?>
+					<?php esc_html_e( 'Enter your product details to create a QR code anyone can scan to open the dosage calculator with your data pre-filled. Your codes save in your browser and can be downloaded as PNG files.', 'ambrosia-dosage-calc' ); ?>
 				</p>
 			</header>
 
@@ -91,9 +96,11 @@ class ADC_Maker_QR_Shortcode {
 					<button type="button" class="button" data-adc-maker-download style="display:none;">
 						<?php esc_html_e( 'Download PNG', 'ambrosia-dosage-calc' ); ?>
 					</button>
-					<button type="button" class="button" data-adc-maker-submit style="display:none;">
-						<?php esc_html_e( 'Submit to Church', 'ambrosia-dosage-calc' ); ?>
-					</button>
+					<?php if ( $allow_submit ) : ?>
+						<button type="button" class="button" data-adc-maker-submit style="display:none;">
+							<?php esc_html_e( 'Submit to Church', 'ambrosia-dosage-calc' ); ?>
+						</button>
+					<?php endif; ?>
 				</div>
 
 				<div class="adc-maker-qr__feedback" data-adc-maker-feedback role="status" aria-live="polite"></div>

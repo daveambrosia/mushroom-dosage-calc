@@ -452,6 +452,7 @@ class ADC_REST_API {
 		$max_potency      = $request->get_param( 'max_potency' );
 
 		$args = array(
+			'use_cache'   => null !== $cache_key,
 			'active_only' => ! $include_inactive,
 			'category'    => $category,
 			'search'      => $search,
@@ -527,6 +528,7 @@ class ADC_REST_API {
 		$max_potency      = $request->get_param( 'max_potency' );
 
 		$args = array(
+			'use_cache'    => null !== $cache_key,
 			'active_only'  => ! $include_inactive,
 			'product_type' => $product_type,
 			'search'       => $search,
@@ -719,7 +721,7 @@ class ADC_REST_API {
 			'visual_theme'        => isset( $settings['visual_theme'] ) ? $settings['visual_theme'] : 'default',
 			'default_weight_unit' => isset( $settings['default_weight_unit'] ) ? $settings['default_weight_unit'] : 'lbs',
 			'show_safety_warning' => isset( $settings['show_safety_warning'] ) ? (bool) $settings['show_safety_warning'] : true,
-			'allow_submissions'   => isset( $settings['allow_submissions'] ) ? (bool) $settings['allow_submissions'] : true,
+			'allow_submissions'   => (bool) ( $settings['allow_submit'] ?? true ),
 			'default_sensitivity' => isset( $settings['default_sensitivity'] ) ? (int) $settings['default_sensitivity'] : 100,
 		);
 
@@ -749,6 +751,10 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function submit_custom( $request ) {
+		if ( ! ADC_DB::get_setting( 'allow_submit', true ) ) {
+			return new WP_Error( 'submissions_disabled', 'Submissions are disabled.', array( 'status' => 403 ) );
+		}
+
 		$body = $request->get_json_params();
 
 		// Honeypot: bots fill the website field; humans leave it empty (BUG-004).
@@ -771,6 +777,12 @@ class ADC_REST_API {
 			return new WP_Error( 'payload_too_large', 'Submission data exceeds maximum size', array( 'status' => 413 ) );
 		}
 
+		$normalized = ADC_Submissions::normalize_manual_data( $body['type'], $body['data'] );
+		if ( is_wp_error( $normalized ) ) {
+			return $normalized;
+		}
+		$body['data'] = $normalized;
+
 		// Rate limiting - Two-tier approach (transient + DB)
 		$ip              = self::get_client_ip();
 		$rate_limit_pass = self::check_rate_limit( $ip );
@@ -784,7 +796,7 @@ class ADC_REST_API {
 		$table  = ADC_DB::table( 'submissions' );
 		$recent = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM $table WHERE ip_address = %s AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)",
+				"SELECT COUNT(*) FROM $table WHERE ip_address = %s AND (source IS NULL OR source <> 'qr_scan') AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)",
 				$ip
 			)
 		);
@@ -824,6 +836,19 @@ class ADC_REST_API {
 	// =========== ADMIN ENDPOINTS ===========
 
 	/**
+	 * Only input validation is a client error. Preserve storage failures as 500.
+	 *
+	 * @param WP_Error $error Catalog model error.
+	 * @return WP_Error
+	 */
+	private static function catalog_error( $error ) {
+		if ( 'validation_error' === $error->get_error_code() ) {
+			$error->add_data( array( 'status' => 400 ) );
+		}
+		return $error;
+	}
+
+	/**
 	 * Create a new strain via admin API.
 	 *
 	 * @param WP_REST_Request $request REST request object.
@@ -834,7 +859,7 @@ class ADC_REST_API {
 		$result = ADC_Strains::create( $data );
 
 		if ( is_wp_error( $result ) ) {
-			return $result;
+			return self::catalog_error( $result );
 		}
 
 		$strain = ADC_Strains::get( $result );
@@ -860,7 +885,7 @@ class ADC_REST_API {
 		$result = ADC_Strains::update( $id, $data );
 
 		if ( is_wp_error( $result ) ) {
-			return $result;
+			return self::catalog_error( $result );
 		}
 
 		$strain = ADC_Strains::get( $id );
@@ -901,7 +926,7 @@ class ADC_REST_API {
 		$result = ADC_Edibles::create( $data );
 
 		if ( is_wp_error( $result ) ) {
-			return $result;
+			return self::catalog_error( $result );
 		}
 
 		$edible = ADC_Edibles::get( $result );
@@ -927,7 +952,7 @@ class ADC_REST_API {
 		$result = ADC_Edibles::update( $id, $data );
 
 		if ( is_wp_error( $result ) ) {
-			return $result;
+			return self::catalog_error( $result );
 		}
 
 		$edible = ADC_Edibles::get( $id );
@@ -992,7 +1017,8 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function admin_approve_submission( $request ) {
-		$id   = $request->get_param( 'id' );
+		// Only the matched route identifies the review, even when the body repeats an ID.
+		$id   = $request->get_url_params()['id'] ?? 0;
 		$body = $request->get_json_params();
 
 		$result = ADC_Submissions::approve( $id, $body['notes'] ?? '' );
@@ -1016,11 +1042,14 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function admin_reject_submission( $request ) {
-		$id   = $request->get_param( 'id' );
+		$id   = $request->get_url_params()['id'] ?? 0;
 		$body = $request->get_json_params();
 
 		$result = ADC_Submissions::reject( $id, $body['notes'] ?? '' );
 
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
 		if ( ! $result ) {
 			return new WP_Error( 'reject_failed', 'Failed to reject submission', array( 'status' => 500 ) );
 		}

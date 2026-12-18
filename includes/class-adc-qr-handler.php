@@ -37,63 +37,22 @@ class ADC_QR_Handler {
 
 		$code = get_query_var( 'adc_code' );
 
-		if ( empty( $code ) ) {
+		if ( '' === $code ) {
 			return;
 		}
 
-		// Look up the code in strains first
-		$strain = ADC_Strains::get_by_code( $code );
-		if ( $strain ) {
-			$redirect_url = self::get_calculator_url(
-				array(
-					't'    => 'm',
-					'code' => $code,
-				)
-			);
-			wp_safe_redirect( $redirect_url, 302 );
-			exit;
+		// A short code alone provides no product data for review.
+		$params = array( 'error' => 'not_found' );
+		if ( ! is_string( $code ) || ! preg_match( '/^[a-zA-Z0-9-]+$/D', $code ) ) {
+			// Direct query arguments can bypass the rewrite rule. Keep the miss marker only.
+			$code = '';
+		} elseif ( ADC_Strains::get_by_code( $code ) ) {
+			$params = array( 't' => 'm' );
+		} elseif ( ADC_Edibles::get_by_code( $code ) ) {
+			$params = array( 't' => 'e' );
 		}
-
-		// Then try edibles
-		$edible = ADC_Edibles::get_by_code( $code );
-		if ( $edible ) {
-			$redirect_url = self::get_calculator_url(
-				array(
-					't'    => 'e',
-					'code' => $code,
-				)
-			);
-			wp_safe_redirect( $redirect_url, 302 );
-			exit;
-		}
-
-		// Unknown code - check if auto-submit is enabled
-		if ( ADC_DB::get_setting( 'auto_submit_unknown_qr', true ) ) {
-			// Create a submission for unknown code
-			ADC_Submissions::create(
-				array(
-					'type'       => 'strain', // BUG-007 fix: Use 'type' not 't'
-					'source'     => 'qr_scan',
-					'data'       => array(
-						'short_code' => $code,
-						'name'       => 'Unknown - ' . $code,
-						'note'       => 'Auto-submitted from QR scan',
-					),
-					'ip_address' => isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '',
-					// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- user agent sanitized via sanitize_text_field() after substr().
-					'user_agent' => isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( substr( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ), 0, 500 ) ) : '',
-				)
-			);
-		}
-
-		// Redirect to calculator with error
-		$redirect_url = self::get_calculator_url(
-			array(
-				'error' => 'not_found',
-				'code'  => $code,
-			)
-		);
-		wp_safe_redirect( $redirect_url, 302 );
+		$params['code'] = $code;
+		wp_safe_redirect( self::get_calculator_url( $params ), 302 );
 		exit;
 	}
 
@@ -105,7 +64,7 @@ class ADC_QR_Handler {
 	 * - ?strain=X&psilocybin=Y&psilocin=Z&...
 	 *
 	 * @param string|array $url_or_params URL string or array of query parameters.
-	 * @return array Parsed compound data.
+	 * @return array|null Parsed compound data, or null for invalid quantities.
 	 */
 	public static function parse_legacy_url( $url_or_params ) {
 		$params = array();
@@ -132,23 +91,26 @@ class ADC_QR_Handler {
 			'batch_number'  => '',
 		);
 
-		// Check for legacy "data" format (comma-separated key:value)
-		if ( ! empty( $params['data'] ) ) {
-			$pairs = explode( ',', sanitize_text_field( $params['data'] ) );
+		// Parse original quantities before sanitizing text. absint() would
+		// truncate decimals and turn negative values into positive records.
+		if ( isset( $params['data'] ) ) {
+			if ( ! is_string( $params['data'] ) ) {
+				return null;
+			}
+			$pairs  = explode( ',', $params['data'] );
+			$params = array();
 			foreach ( $pairs as $pair ) {
 				$parts = explode( ':', $pair, 2 );
 				if ( count( $parts ) === 2 ) {
-					$key   = strtolower( trim( $parts[0] ) );
-					$value = trim( $parts[1] );
-
-					if ( 'name' === $key ) {
-						$result['name'] = sanitize_text_field( $value );
-					} elseif ( isset( $result[ $key ] ) ) {
-						$result[ $key ] = absint( $value );
+					$key = strtolower( trim( $parts[0] ) );
+					if ( 'name' === $key || in_array( $key, ADC_Constants::COMPOUNDS, true ) ) {
+						if ( isset( $params[ $key ] ) ) {
+							return null;
+						}
+						$params[ $key ] = trim( $parts[1] );
 					}
 				}
 			}
-			return $result;
 		}
 
 		// Check for edible type.
@@ -156,43 +118,77 @@ class ADC_QR_Handler {
 		// for back-compat with any pre-2.26.0 codes still in circulation.
 		// 'name' alone collides with WP's post-slug query var and 404s.
 		if ( ! empty( $params['type'] ) && 'edible' === $params['type'] ) {
-			$result['type']               = 'edible';
-			$result['name']               = sanitize_text_field( $params['pname'] ?? $params['name'] ?? '' );
-			$result['brand']              = sanitize_text_field( $params['brand'] ?? '' );
-			$result['product_type']       = sanitize_key( $params['product_type'] ?? 'other' );
-			$result['pieces_per_package'] = absint( $params['pieces'] ?? $params['pieces_per_package'] ?? 1 );
-			$result['total_mg']           = absint( $params['total_mg'] ?? 0 );
-			$result['batch_number']       = sanitize_text_field( $params['batch'] ?? '' );
-			// Derive per-piece psilocybin from the package total. Legacy edible
-			// URLs carry only total_mg; without a compound value the queued
-			// submission could never be approved — ADC_Edibles::sanitize()
-			// recomputes total_mg as the sum of compounds (zero) and
-			// validate() then rejects it, stranding the submission forever.
-			if ( $result['total_mg'] > 0 ) {
-				$result['psilocybin'] = intval( round( ( $result['total_mg'] * 1000 ) / max( 1, $result['pieces_per_package'] ) ) );
+			$result['type']         = 'edible';
+			$result['name']         = sanitize_text_field( $params['pname'] ?? $params['name'] ?? '' );
+			$result['brand']        = sanitize_text_field( $params['brand'] ?? '' );
+			$result['product_type'] = sanitize_key( $params['product_type'] ?? 'other' );
+			$pieces                 = $params['pieces'] ?? $params['pieces_per_package'] ?? '';
+			$total                  = $params['total_mg'] ?? '';
+			if ( isset( $params['pieces'], $params['pieces_per_package'] ) &&
+				( ! self::valid_quantity( $params['pieces_per_package'], 500 ) || (int) $params['pieces_per_package'] !== (int) $pieces ) ) {
+				return null;
 			}
+			if ( ! self::valid_quantity( $pieces, 500 ) || (int) $pieces < 1 ||
+				! is_numeric( $total ) || ! preg_match( '/^[0-9]+(?:\.[0-9]{1,3}0*)?$/D', (string) $total ) ) {
+				return null;
+			}
+			// Decimal milligrams can represent whole micrograms. Convert the
+			// package first, then apply the existing per-piece rounding once.
+			$per_piece = round( round( (float) $total * 1000 ) / (int) $pieces );
+			if ( $per_piece < 1 || $per_piece > 500000 ) {
+				return null;
+			}
+			$result['pieces_per_package'] = (int) $pieces;
+			$result['total_mg']           = $total + 0;
+			$result['batch_number']       = sanitize_text_field( $params['batch'] ?? '' );
+			$result['psilocybin']         = (int) $per_piece;
 			return $result;
 		}
 
-		// Standard query params for strain
-		$result['name']          = sanitize_text_field( $params['strain'] ?? $params['name'] ?? '' );
-		$result['psilocybin']    = absint( $params['psilocybin'] ?? 0 );
-		$result['psilocin']      = absint( $params['psilocin'] ?? 0 );
-		$result['norpsilocin']   = absint( $params['norpsilocin'] ?? 0 );
-		$result['baeocystin']    = absint( $params['baeocystin'] ?? 0 );
-		$result['norbaeocystin'] = absint( $params['norbaeocystin'] ?? 0 );
-		$result['aeruginascin']  = absint( $params['aeruginascin'] ?? 0 );
-		$result['batch_number']  = sanitize_text_field( $params['batch'] ?? '' );
+		$result['name'] = sanitize_text_field( $params['strain'] ?? $params['name'] ?? '' );
+		foreach ( ADC_Constants::COMPOUNDS as $key ) {
+			$value = $params[ $key ] ?? 0;
+			if ( ! self::valid_quantity( $value, 50000 ) ) {
+				return null;
+			}
+			$result[ $key ] = (int) $value;
+		}
+		$result['batch_number'] = sanitize_text_field( $params['batch'] ?? '' );
 
 		return $result;
+	}
+
+	/**
+	 * Check a whole microgram amount or piece count against the scanner range.
+	 *
+	 * @param mixed $value Raw URL value.
+	 * @param int   $max   Existing inclusive upper limit.
+	 * @return bool
+	 */
+	private static function valid_quantity( $value, $max ) {
+		return is_numeric( $value ) && preg_match( '/^[0-9]+(?:\.0+)?$/D', (string) $value ) && $value <= $max;
 	}
 
 	/**
 	 * Check if current request has legacy URL params
 	 */
 	public static function has_legacy_params() {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only check for legacy QR params.
-		return isset( $_GET['data'] ) || isset( $_GET['strain'] ) || ( isset( $_GET['type'] ) && 'edible' === $_GET['type'] );
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Read-only checks of QR query parameters.
+		$legacy = isset( $_GET['data'] ) || isset( $_GET['strain'] ) || ( isset( $_GET['type'] ) && 'edible' === $_GET['type'] );
+		if ( ! $legacy || isset( $_GET['d'] ) ) {
+			return false;
+		}
+		if ( isset( $_GET['code'] ) ) {
+			// WP::parse_request unsets the reserved error variable when a permalink
+			// matches. Check the original URL too, before charging a scan or queuing it.
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compare only the parsed error value to a fixed string.
+			wp_parse_str( wp_unslash( $_SERVER['QUERY_STRING'] ?? '' ), $query );
+			if ( ( isset( $_GET['error'] ) && 'not_found' === $_GET['error'] ) || 'not_found' === ( $query['error'] ?? '' ) ) {
+				return false;
+			}
+		}
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		return true;
 	}
 
 	/**
@@ -205,6 +201,10 @@ class ADC_QR_Handler {
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- legacy QR redirect; sanitization in parse_legacy_url().
 		$parsed = self::parse_legacy_url( wp_unslash( $_GET ) );
+
+		if ( null === $parsed ) {
+			return null;
+		}
 
 		// Auto-submit to review queue if enabled.
 		if ( ADC_DB::get_setting( 'auto_submit_unknown_qr', true ) ) {
@@ -263,8 +263,8 @@ class ADC_QR_Handler {
 	 *
 	 * Uses a DEDICATED burst transient (not the REST submit endpoint's), so a
 	 * flurry of scans behind one shared IP — a venue's NAT — cannot exhaust
-	 * members' /adc/v1/submit budget. The per-hour DB ceiling counts all
-	 * submissions from the IP, which is the intended shared backstop. Only
+	 * members' /adc/v1/submit budget. Each hourly limit excludes only the
+	 * other known source. Unknown historical rows count against both. Only
 	 * called when a submission is actually about to be written, so the burst
 	 * counter never advances on scans of already-known products.
 	 *
@@ -285,7 +285,7 @@ class ADC_QR_Handler {
 		$table  = ADC_DB::table( 'submissions' );
 		$recent = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM $table WHERE ip_address = %s AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)",
+				"SELECT COUNT(*) FROM $table WHERE ip_address = %s AND (source IS NULL OR source <> 'user_submit') AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)",
 				$ip
 			)
 		);

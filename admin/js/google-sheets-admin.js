@@ -197,7 +197,7 @@
 			}
 
 			const mode = $( '#import_mode' ).val();
-			if (mode === 'replace' && ! confirm( 'Replace mode will deactivate ALL existing strains before importing. Continue?' )) {
+			if (mode === 'replace' && ! confirm( 'Replace the strain catalog? If every row succeeds, missing strains will be deactivated and omitted or blank compound amounts will be set to zero.' )) {
 				return;
 			}
 
@@ -255,7 +255,7 @@
 			}
 
 			const mode = $( '#import_mode' ).val();
-			if (mode === 'replace' && ! confirm( 'Replace mode will deactivate ALL existing edibles before importing. Continue?' )) {
+			if (mode === 'replace' && ! confirm( 'Replace the edible catalog? If every row succeeds, missing edibles will be deactivated and omitted or blank compound amounts will be set to zero.' )) {
 				return;
 			}
 

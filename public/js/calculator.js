@@ -41,12 +41,7 @@
 		]
 	);
 
-	/**
-	 * LocalStorage keys
-	 */
-	/**
-	 * localStorage schema version. Bump to invalidate all stored data on structure changes.
-	 */
+	// Unknown localStorage versions are left untouched until explicit reset.
 	const STORAGE_VERSION     = '1';
 	const STORAGE_VERSION_KEY = 'adc-storage-version';
 
@@ -118,7 +113,7 @@
 	// FOCUS TRAP UTILITY (F-002: Accessibility)
 	// ============================================================================
 
-	let previousFocusElement = null;
+	let submitModalCleanup = null;
 	let activeModalCleanup   = null;
 
 	// ============================================================================
@@ -131,6 +126,7 @@
 		displayUnit: 'lbs',
 		daysSinceLastDose: 28,
 		sensitivity: 100,
+		suspendedSelections: null,
 		strainId: '',
 		customStrain: createEmptyCompounds(),
 		edibleId: '',
@@ -166,11 +162,21 @@
     // access to window.localStorage — even reading the property — which used
     // to abort init() entirely and leave the calculator blank for those
     // members. Every direct localStorage touch goes through these guards.
+    let storageWarningShown = false;
+
+    function warnStorageUnavailable() {
+        if (storageWarningShown) return;
+        storageWarningShown = true;
+        showToast('Browser storage is unavailable. Your changes may not be saved.', 5000);
+    }
+
     function safeStorageGet(key) {
         try {
             return window.localStorage.getItem(key);
         } catch (e) {
-            return null;
+            // A failed read must never be mistaken for an absent key (null).
+            warnStorageUnavailable();
+            return undefined;
         }
     }
 
@@ -179,6 +185,7 @@
             window.localStorage.setItem(key, value);
             return true;
         } catch (e) {
+            warnStorageUnavailable();
             return false;
         }
     }
@@ -186,60 +193,97 @@
     function safeStorageRemove(key) {
         try {
             window.localStorage.removeItem(key);
-        } catch (e) { /* storage unavailable */ }
+        } catch (e) {
+            warnStorageUnavailable();
+        }
     }
 
-    
-    function loadFromStorage(key, defaultValue = {}) {
-        if (!state.storageConsent) return defaultValue;
+    function isStoredObject(value) {
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function loadFromStorage(key) {
+        if (!state.storageConsent) return {};
         try {
             const data = safeStorageGet(key);
-            return data ? JSON.parse(data) : defaultValue;
+            const parsed = data && JSON.parse(data);
+            return isStoredObject(parsed) ? parsed : {};
         } catch (e) {
-            console.warn('Storage load error:', key, e);
-            return defaultValue;
+            return {};
         }
+    }
+
+    // Keep intact siblings and leave the original collection untouched on read.
+    function loadProducts(key) {
+        return Object.fromEntries(Object.entries(loadFromStorage(key)).filter(([id, item]) =>
+            /^(?:user|shared|scan)-[\w-]+$/.test(id) && isStoredObject(item) &&
+            typeof item.name === 'string' &&
+            ['brand', 'lab', 'batchNumber', 'productType'].every(k => item[k] == null || typeof item[k] === 'string') &&
+            [...COMPOUNDS, 'piecesPerPackage'].every(k => !(k in item) || Number.isFinite(item[k]))
+        ));
+    }
+
+    function loadInlineProduct(key, defaults) {
+        const saved = loadFromStorage(key);
+        const fields = Object.keys(defaults);
+        if (fields.some(k => k in saved && !Number.isFinite(saved[k]))) return defaults;
+        for (const field of fields) {
+            if (field in saved) defaults[field] = saved[field];
+        }
+        return defaults;
     }
 
     function saveToStorage(key, data) {
-        if (!state.storageConsent || safeStorageGet(STORAGE_KEYS.dontkeep) === 'true') return;
+        if (!state.storageConsent) return false;
+        const dontkeep = safeStorageGet(STORAGE_KEYS.dontkeep);
+        if (dontkeep === undefined || dontkeep === 'true') return false;
         try {
-            safeStorageSet(key, JSON.stringify(data));
+            return safeStorageSet(key, JSON.stringify(data));
         } catch (e) {
-            console.warn('Storage save error:', key, e);
+            warnStorageUnavailable();
+            return false;
         }
     }
 
-    function loadPreferences() {
-        // Check consent FIRST — before any localStorage writes
-        const dontkeep = safeStorageGet(STORAGE_KEYS.dontkeep);
-        state.storageConsent = dontkeep !== 'true';
+    function canUseStorageVersion() {
+        const version = safeStorageGet(STORAGE_VERSION_KEY);
+        if (version === undefined) return false;
+        if (version === null) return safeStorageSet(STORAGE_VERSION_KEY, STORAGE_VERSION);
+        if (version === STORAGE_VERSION) return true;
+        // A damaged marker or a newer client must never cause a silent reset.
+        showToast('Saved calculator data has an unrecognized format. Changes will stay in this tab.', 6000);
+        return false;
+    }
 
-        // Only do version migration if consent is given
-        if (state.storageConsent) {
-            const storedVersion = safeStorageGet(STORAGE_VERSION_KEY);
-            if (storedVersion !== STORAGE_VERSION) {
-                Object.values(STORAGE_KEYS).forEach(key => safeStorageRemove(key));
-                safeStorageSet(STORAGE_VERSION_KEY, STORAGE_VERSION);
-            }
+    function loadPreferences() {
+        // Check consent before reading or initializing the version marker.
+        const dontkeep = safeStorageGet(STORAGE_KEYS.dontkeep);
+        state.storageConsent = dontkeep !== undefined && dontkeep !== 'true' && canUseStorageVersion();
+        if (!state.storageConsent) return;
+
+        const prefs = loadFromStorage(STORAGE_KEYS.preferences);
+        // Weight is stored in pounds regardless of the displayed unit. The
+        // exact endpoints of the two allowed ranges differ after conversion.
+        const minLbs = Math.min(WEIGHT_LIMITS.lbs.min, kgToLbs(WEIGHT_LIMITS.kg.min));
+        const maxLbs = Math.max(WEIGHT_LIMITS.lbs.max, kgToLbs(WEIGHT_LIMITS.kg.max));
+        if (Number.isFinite(prefs.weightLbs) && prefs.weightLbs >= minLbs && prefs.weightLbs <= maxLbs) {
+            state.weightLbs = prefs.weightLbs;
         }
-        const prefs = loadFromStorage(STORAGE_KEYS.preferences, {});
-        state.weightLbs = prefs.weightLbs || 150;
-        state.displayUnit = prefs.displayUnit || 'lbs';
-        state.daysSinceLastDose = prefs.daysSinceLastDose != null ? prefs.daysSinceLastDose : 28;
-        state.sensitivity = prefs.sensitivity || 100;
-        state.strainId = prefs.lastStrain || '';
-        state.edibleId = prefs.lastEdible || '';
+        if (prefs.displayUnit === 'kg' || prefs.displayUnit === 'lbs') state.displayUnit = prefs.displayUnit;
+        const days = prefs.daysSinceLastDose;
+        if (Number.isInteger(days) && days >= 1 && days <= 28) state.daysSinceLastDose = days;
+        if (Number.isInteger(prefs.sensitivity) && prefs.sensitivity >= 10 && prefs.sensitivity <= 300) {
+            state.sensitivity = prefs.sensitivity;
+        }
+        if (typeof prefs.lastStrain === 'string') state.strainId = prefs.lastStrain;
+        if (typeof prefs.lastEdible === 'string') state.edibleId = prefs.lastEdible;
         // activeTab is set from DOM in init(), not localStorage (URL params take precedence)
-        state.customStrains = loadFromStorage(STORAGE_KEYS.customStrains, {});
-        state.customEdibles = loadFromStorage(STORAGE_KEYS.customEdibles, {});
-        // Load inline custom values
-        const savedCustomStrain = loadFromStorage(STORAGE_KEYS.customStrain, null);
-        const savedCustomEdible = loadFromStorage(STORAGE_KEYS.customEdible, null);
-        if (savedCustomStrain) state.customStrain = { ...state.customStrain, ...savedCustomStrain };
-        if (savedCustomEdible) state.customEdible = { ...state.customEdible, ...savedCustomEdible };
-        state.scannedStrains = loadFromStorage(STORAGE_KEYS.scannedStrains, {});
-        state.scannedEdibles = loadFromStorage(STORAGE_KEYS.scannedEdibles, {});
+        state.customStrains = loadProducts(STORAGE_KEYS.customStrains);
+        state.customEdibles = loadProducts(STORAGE_KEYS.customEdibles);
+        state.customStrain = loadInlineProduct(STORAGE_KEYS.customStrain, state.customStrain);
+        state.customEdible = loadInlineProduct(STORAGE_KEYS.customEdible, state.customEdible);
+        state.scannedStrains = loadProducts(STORAGE_KEYS.scannedStrains);
+        state.scannedEdibles = loadProducts(STORAGE_KEYS.scannedEdibles);
     }
 
     function savePreferences() {
@@ -248,8 +292,10 @@
             displayUnit: state.displayUnit,
             daysSinceLastDose: state.daysSinceLastDose,
             sensitivity: state.sensitivity,
-            lastStrain: state.strainId,
-            lastEdible: state.edibleId
+            // A failed QR lookup leaves the pickers blank. Changing weight
+            // or switching tabs must not overwrite either remembered product.
+            lastStrain: state.suspendedSelections?.strainId ?? state.strainId,
+            lastEdible: state.suspendedSelections?.edibleId ?? state.edibleId
         });
     }
 
@@ -269,44 +315,20 @@
     // ============================================================================
 
     function loadLevelCollapseState() {
-        if (!state.storageConsent) {
-            // Default: all levels collapsed
-            ['mushroom', 'edible'].forEach(type => {
-                LEVEL_IDS.forEach(id => collapsedLevels[type].add(id));
-            });
-            return;
-        }
-        try {
-            const raw = safeStorageGet(LEVEL_COLLAPSE_KEY);
-            if (!raw) {
-                // No saved state — default: all levels collapsed
-                ['mushroom', 'edible'].forEach(type => {
-                    LEVEL_IDS.forEach(id => collapsedLevels[type].add(id));
-                });
-                return;
-            }
-            const saved = JSON.parse(raw);
-            ['mushroom', 'edible'].forEach(type => {
-                collapsedLevels[type].clear();
-                (saved[type] || []).forEach(id => collapsedLevels[type].add(id));
-            });
-        } catch (e) {
-            // On error, default to all collapsed
-            ['mushroom', 'edible'].forEach(type => {
-                LEVEL_IDS.forEach(id => collapsedLevels[type].add(id));
-            });
+        const saved = loadFromStorage(LEVEL_COLLAPSE_KEY);
+        for (const type of ['mushroom', 'edible']) {
+            const levels = Array.isArray(saved[type]) ? saved[type].filter(id => LEVEL_IDS.includes(id)) : LEVEL_IDS;
+            collapsedLevels[type] = new Set(levels);
         }
     }
 
     function saveLevelCollapseState() {
         const consent = document.getElementById('adc-storage-consent');
         if (!consent || !consent.checked) return;
-        try {
-            safeStorageSet(LEVEL_COLLAPSE_KEY, JSON.stringify({
-                mushroom: [...collapsedLevels.mushroom],
-                edible:   [...collapsedLevels.edible],
-            }));
-        } catch (e) { /* ignore */ }
+        saveToStorage(LEVEL_COLLAPSE_KEY, {
+            mushroom: [...collapsedLevels.mushroom],
+            edible:   [...collapsedLevels.edible],
+        });
     }
 /**
  * Math & Calculations — Part of calculator.js
@@ -332,7 +354,6 @@
             timer = setTimeout(() => fn.apply(this, args), ms);
         };
     }
-    const debouncedUpdateAll = debounce(() => updateAll(), 150);
     
     function formatGrams(g) {
         if (g < 0.01) return '< 0.01g';
@@ -404,11 +425,65 @@
     // CALCULATIONS
     // ============================================================================
     
+    // Inline inputs and the editor collect package totals. Saved products
+    // already contain rounded mcg per piece and must never be divided again.
+    function validateCustomProduct(data, unit) {
+        if (!data) return { product: null };
+        for (const key of COMPOUNDS) {
+            if (key in data && (!Number.isSafeInteger(data[key]) || data[key] < 0)) {
+                return { product: null, error: `Enter ${COMPOUND_NAMES[key]} in whole mcg, zero or more.` };
+            }
+        }
+        const pieces = data.piecesPerPackage;
+        if (unit !== 'gram' && (!Number.isSafeInteger(pieces) || pieces < 1)) {
+            return { product: null, error: 'Enter a positive whole number of pieces per package.' };
+        }
+        let product = data;
+        if (unit === 'package') {
+            product = { ...data };
+            for (const key of COMPOUNDS) product[key] = Math.round((data[key] || 0) / pieces);
+        }
+        const total = getTotalPsilocybin(product);
+        if (!Number.isSafeInteger(total)) {
+            return { product: null, error: 'The combined Psilocybin and Psilocin amount is too large.' };
+        }
+        if (total <= 0) {
+            return { product: null, error: unit === 'package' && getTotalPsilocybin(data) > 0
+                ? 'Psilocybin or Psilocin must round to at least 1 mcg per piece.'
+                : 'Enter a positive amount of Psilocybin or Psilocin.' };
+        }
+        return { product };
+    }
+
+    function getCustomSelection(type) {
+        const edible = type === 'edible';
+        const id = edible ? state.edibleId : state.strainId;
+        if (!id) return null;
+        if (id === 'custom') {
+            const draft = edible ? state.customEdible : state.customStrain;
+            return validateCustomProduct({ name: 'Custom', ...draft }, edible ? 'package' : 'gram');
+        }
+        if (id.startsWith('scan-')) {
+            const saved = edible ? state.scannedEdibles[id] : state.scannedStrains[id];
+            // Older scanners accepted missing active amounts and truncated decimals.
+            // Revalidate in memory, leaving the stored record available for removal.
+            const valid = saved && scanCompounds(saved, edible ? SCAN_EDIBLE_MAX : SCAN_STRAIN_MAX);
+            if (!valid || (edible && !scanQuantity(saved.piecesPerPackage, SCAN_PIECES_MAX))) {
+                return { product: null, error: 'This saved QR has invalid quantities. Rescan the original code or delete this entry.' };
+            }
+            return { product: saved };
+        }
+        if (id.startsWith('user-') || id.startsWith('shared-')) {
+            const saved = edible ? state.customEdibles[id] : state.customStrains[id];
+            return validateCustomProduct(saved, edible ? 'piece' : 'gram');
+        }
+        return null;
+    }
+
     function getCurrentStrain() {
         if (!state.strainId) return null;
-        if (state.strainId === 'custom') return { name: 'Custom', ...state.customStrain };
-        if (state.strainId.startsWith('user-') || state.strainId.startsWith('shared-')) return state.customStrains[state.strainId] || null;
-        if (state.strainId.startsWith('scan-')) return state.scannedStrains[state.strainId] || null;
+        const custom = getCustomSelection('strain');
+        if (custom) return custom.product;
         const strain = state.strains.find(s => s.shortCode === state.strainId);
         if (strain) {
             return {
@@ -427,9 +502,8 @@
 
     function getCurrentEdible() {
         if (!state.edibleId) return null;
-        if (state.edibleId === 'custom') { const p = state.customEdible.piecesPerPackage || 1; return { name: 'Custom', psilocybin: Math.round(state.customEdible.psilocybin / p), psilocin: Math.round(state.customEdible.psilocin / p), norpsilocin: Math.round(state.customEdible.norpsilocin / p), baeocystin: Math.round(state.customEdible.baeocystin / p), norbaeocystin: Math.round(state.customEdible.norbaeocystin / p), aeruginascin: Math.round(state.customEdible.aeruginascin / p), piecesPerPackage: p }; }
-        if (state.edibleId.startsWith('user-') || state.edibleId.startsWith('shared-')) return state.customEdibles[state.edibleId] || null;
-        if (state.edibleId.startsWith('scan-')) return state.scannedEdibles[state.edibleId] || null;
+        const custom = getCustomSelection('edible');
+        if (custom) return custom.product;
         const edible = state.edibles.find(e => e.shortCode === state.edibleId);
         if (edible) {
             return {
@@ -515,6 +589,10 @@ function cacheElements() {
     
     function updateWeightDisplay() {
         if (!elements.weightInput) return;
+        const limits = WEIGHT_LIMITS[state.displayUnit];
+        elements.weightInput.min = limits.min;
+        elements.weightInput.max = limits.max;
+        if (weightEdited) return;
         elements.weightInput.value = state.displayUnit === 'lbs' ? Math.round(state.weightLbs) : Math.round(lbsToKg(state.weightLbs));
     }
 
@@ -560,8 +638,22 @@ function cacheElements() {
     }
 
     function updateSensitivityDisplay() {
-        if (elements.sensitivitySlider) elements.sensitivitySlider.value = state.sensitivity;
-        if (elements.sensitivityInput) elements.sensitivityInput.value = state.sensitivity;
+        if (elements.sensitivitySlider) {
+            elements.sensitivitySlider.value = state.sensitivity;
+            updateSensitivityAria(state.sensitivity);
+        }
+        if (elements.sensitivityInput && document.activeElement !== elements.sensitivityInput) {
+            elements.sensitivityInput.value = state.sensitivity;
+        }
+    }
+
+    function populateCustomInputs(wrapper, draft) {
+        if (!wrapper) return;
+        // A saved product may be selected on reload. Keep the hidden inline
+        // fields in sync too, so selecting Custom reveals what is calculated.
+        wrapper.querySelectorAll('input').forEach(input => {
+            input.value = draft[input.dataset.field || input.dataset.compound] || '';
+        });
     }
 
     function populateStrainSelect() {
@@ -594,6 +686,7 @@ function cacheElements() {
             html += '</optgroup>';
         }
         elements.strainSelect.innerHTML = html;
+        populateCustomInputs(elements.customStrainWrapper, state.customStrain);
         if (state.strainId) {
             // If custom is selected but values are empty, revert to no selection
             if (state.strainId === 'custom' && isCustomEmpty(state.customStrain)) {
@@ -604,13 +697,6 @@ function cacheElements() {
                 elements.strainSelect.value = state.strainId;
                 if (elements.customStrainWrapper) {
                     elements.customStrainWrapper.style.display = state.strainId === 'custom' ? '' : 'none';
-                    if (state.strainId === 'custom') {
-                        // Populate inputs with saved values
-                        elements.customStrainWrapper.querySelectorAll('input[data-compound]').forEach(input => {
-                            const c = input.dataset.compound;
-                            input.value = state.customStrain[c] || '';
-                        });
-                    }
                 }
             }
         }
@@ -652,6 +738,7 @@ function cacheElements() {
             html += '</optgroup>';
         }
         elements.edibleSelect.innerHTML = html;
+        populateCustomInputs(elements.customEdibleWrapper, state.customEdible);
         if (state.edibleId) {
             // If custom is selected but values are empty, revert to no selection
             if (state.edibleId === 'custom' && isCustomEmpty(state.customEdible)) {
@@ -662,21 +749,34 @@ function cacheElements() {
                 elements.edibleSelect.value = state.edibleId;
                 if (elements.customEdibleWrapper) {
                     elements.customEdibleWrapper.style.display = state.edibleId === 'custom' ? '' : 'none';
-                    if (state.edibleId === 'custom') {
-                        // Populate inputs with saved values
-                        elements.customEdibleWrapper.querySelectorAll('input[data-compound]').forEach(input => {
-                            const c = input.dataset.compound;
-                            input.value = state.customEdible[c] || '';
-                        });
-                        const piecesInput = elements.customEdibleWrapper.querySelector('input[data-field="piecesPerPackage"]');
-                        if (piecesInput && state.customEdible.piecesPerPackage) piecesInput.value = state.customEdible.piecesPerPackage;
-                    }
                 }
             }
         }
     }
 
+    function updateCustomFeedback(type, select, wrapper) {
+        if (!select) return;
+        const error = getCustomSelection(type)?.error;
+        let message = select.parentElement.querySelector('.adc-input-error-msg');
+        if (!error) {
+            message?.remove();
+            return;
+        }
+        const inline = select.value === 'custom';
+        const target = inline && wrapper ? wrapper : select.parentElement;
+        if (!message) {
+            message = document.createElement('div');
+            message.className = 'adc-input-error-msg';
+            message.setAttribute('role', 'status');
+            message.style.display = 'block';
+        }
+        if (message.parentElement !== target) target.appendChild(message);
+        const text = inline || select.value.startsWith('scan-') ? error : 'Edit this product. ' + error;
+        if (message.textContent !== text) message.textContent = text;
+    }
+
     function updateStrainPotency() {
+        updateCustomFeedback('strain', elements.strainSelect, elements.customStrainWrapper);
         if (!elements.strainPotency) return;
         const strain = getCurrentStrain();
         if (!strain) { elements.strainPotency.innerHTML = ''; elements.strainPotency.style.display = 'none'; return; }
@@ -698,6 +798,7 @@ function cacheElements() {
     }
 
     function updateEdibleInfo() {
+        updateCustomFeedback('edible', elements.edibleSelect, elements.customEdibleWrapper);
         if (!elements.edibleInfo) return;
         const edible = getCurrentEdible();
         if (!edible) { elements.edibleInfo.innerHTML = ''; elements.edibleInfo.style.display = 'none'; return; }
@@ -746,18 +847,25 @@ function cacheElements() {
             <div class="adc-description">${level.description}</div>
             ${breakdownHtml}
             <div class="adc-card-footer">
-                <button type="button" class="adc-share-btn" data-share="${shareData}">📤&nbsp; Share</button>
+                ${shareData
+                    ? `<button type="button" class="adc-share-btn" data-share="${shareData}">📤&nbsp; Share</button>`
+                    : '<span>Sharing unavailable for this product. Only supported saved products and presets can be shared.</span>'}
             </div>
         </div>`;
     }
     function createShareData(type, productName, level, doseMin, doseMax, mcgMin, mcgMax, breakdown, productId, productData) {
-        const isCustom = productId.startsWith('user-') || productId.startsWith('scan-') || productId.startsWith('shared-');
+        // An inline draft is local to this browser. Do not expose new fields
+        // or issue a link that would use the recipient's unrelated draft.
+        if (productId === 'custom') return null;
+        const isCustom = isLocalProductId(productId);
+        const snapshot = isCustom ? sharedSnapshot(type, productData) : null;
+        if (isCustom && !snapshot) return null;
         const data = {
             type, product: String(productName), level: level.name,
             dose: `${doseMin} to ${doseMax}`, mcg: `${formatNumber(mcgMin)} to ${formatNumber(mcgMax)} mcg`,
             breakdown: breakdown.map(b => ({ name: b.name, amount: `${formatNumber(b.min)} to ${formatNumber(b.max)} mcg` })),
             [type === 'mushroom' ? 'strainId' : 'edibleId']: productId,
-            [type === 'mushroom' ? 'strainData' : 'edibleData']: isCustom ? productData : null
+            [type === 'mushroom' ? 'strainData' : 'edibleData']: snapshot
         };
         return btoa(encodeURIComponent(JSON.stringify(data)));
     }
@@ -848,7 +956,7 @@ function cacheElements() {
         el.style.display = adj.length > 0 ? '' : 'none';
     }
 
-    function updateMushroomResults() {
+    function updateMushroomResults(weightLbs = state.weightLbs) {
         if (!elements.mushroomResults) return;
         const strain = getCurrentStrain();
         const section = elements.mushroomResults.closest('.adc-results-section');
@@ -863,8 +971,8 @@ function cacheElements() {
         const sensMult = state.sensitivity / 100;
         const totalMult = tolMult * sensMult;
         const html = EXPERIENCE_LEVELS.map(level => {
-            const mcgMin = level.mcgPerLbMin * state.weightLbs * totalMult;
-            const mcgMax = level.mcgPerLbMax * state.weightLbs * totalMult;
+            const mcgMin = level.mcgPerLbMin * weightLbs * totalMult;
+            const mcgMax = level.mcgPerLbMax * weightLbs * totalMult;
             const gramsMin = calculateMushroomDose(mcgMin, strain);
             const gramsMax = calculateMushroomDose(mcgMax, strain);
             const breakdown = getCompoundBreakdown(strain, gramsMin, gramsMax);
@@ -877,7 +985,7 @@ function cacheElements() {
         reapplyLevelCollapseState('mushroom');
     }
 
-    function updateEdibleResults() {
+    function updateEdibleResults(weightLbs = state.weightLbs) {
         if (!elements.edibleResults) return;
         const edible = getCurrentEdible();
         const section = elements.edibleResults.closest('.adc-results-section');
@@ -892,8 +1000,8 @@ function cacheElements() {
         const sensMult = state.sensitivity / 100;
         const totalMult = tolMult * sensMult;
         const html = EXPERIENCE_LEVELS.map(level => {
-            const mcgMin = level.mcgPerLbMin * state.weightLbs * totalMult;
-            const mcgMax = level.mcgPerLbMax * state.weightLbs * totalMult;
+            const mcgMin = level.mcgPerLbMin * weightLbs * totalMult;
+            const mcgMax = level.mcgPerLbMax * weightLbs * totalMult;
             const piecesMin = calculateEdibleDose(mcgMin, edible);
             const piecesMax = calculateEdibleDose(mcgMax, edible);
             const breakdown = getCompoundBreakdown(edible, piecesMin, piecesMax);
@@ -910,7 +1018,14 @@ function cacheElements() {
     function updateConverter() {
         if (!elements.converterStrain || !state.config.showQuickConverter) return;
         const strain = getCurrentStrain();
-        if (!strain) { if (elements.converterSection) elements.converterSection.style.display = 'none'; return; }
+        if (!strain) {
+            if (elements.converterSection) elements.converterSection.style.display = 'none';
+            elements.converterStrain.textContent = '';
+            if (elements.mcgInput) elements.mcgInput.value = '';
+            if (elements.gramsInput) elements.gramsInput.value = '';
+            if (elements.converterBreakdown) elements.converterBreakdown.textContent = '';
+            return;
+        }
         if (elements.converterSection) elements.converterSection.style.display = '';
         elements.converterStrain.textContent = `Using: ${strain.name} (${formatNumber(getTotalPsilocybin(strain))} mcg/g)`;
         
@@ -982,12 +1097,12 @@ function cacheElements() {
      * grids deliberately have no aria-live region: replacing all six cards
      * re-read the entire grid on every input change, flooding TTS users.
      */
-    function announceUpdate() {
+    function announceUpdate(weightLbs = state.weightLbs) {
         const statusEl = document.getElementById('adc-sr-status');
         if (!statusEl) return;
         const product = state.activeTab === 'mushrooms' ? getCurrentStrain() : getCurrentEdible();
         if (!product) { statusEl.textContent = ''; return; }
-        const lbs = Math.round(state.weightLbs);
+        const lbs = Math.round(weightLbs);
         statusEl.textContent = 'Doses updated for ' + product.name + ' at ' + lbs + ' pounds.';
     }
 /**
@@ -1012,16 +1127,14 @@ function cacheElements() {
         // swap footer buttons, so a one-time snapshot let Tab land on hidden
         // elements (focus appeared to vanish for keyboard users).
         const getFocusable = () => [...modal.querySelectorAll(focusableSelector)]
-            .filter(el => !el.disabled && el.offsetParent !== null);
+            .filter(el => !el.disabled && el.tabIndex >= 0 && el.offsetParent !== null);
 
-        // Store previous focus to restore later
-        previousFocusElement = document.activeElement;
-
-        // Focus first element
-        const initial = getFocusable()[0];
-        if (initial) {
-            setTimeout(() => initial.focus(), 50);
-        }
+        // Keep each layer's focus and inert state separate. On later opens
+        // the editor has already made its existing submit overlay inert.
+        const previousFocusElement = document.activeElement;
+        const wasInert = modal.inert;
+        modal.inert = false;
+        getFocusable()[0]?.focus();
 
         // Handle keyboard navigation
         const handleKeydown = (e) => {
@@ -1055,10 +1168,6 @@ function cacheElements() {
 
         modal.addEventListener('keydown', handleKeydown);
 
-        // Set ARIA attributes
-        modal.setAttribute('aria-modal', 'true');
-        modal.setAttribute('role', 'dialog');
-
         // Hide the background from assistive tech WITHOUT hiding the modal:
         // the modal lives INSIDE #adc-calculator, so aria-hidden on the
         // calculator itself put the open modal inside a hidden subtree and
@@ -1079,13 +1188,12 @@ function cacheElements() {
         // Return cleanup function
         return () => {
             modal.removeEventListener('keydown', handleKeydown);
-            modal.removeAttribute('aria-modal');
+            modal.inert = wasInert;
             inerted.forEach(child => { child.inert = false; });
             // Restore focus
             if (previousFocusElement && previousFocusElement.focus) {
                 previousFocusElement.focus();
             }
-            previousFocusElement = null;
         };
     }
 
@@ -1125,8 +1233,14 @@ function cacheElements() {
     }
 
     async function handleShareAction(data, encodedData) {
-        const baseUrl = window.location.origin + window.location.pathname;
-        const shareUrl = baseUrl + '?share=' + encodeURIComponent(encodedData);
+        const destination = new URL(window.location.pathname, window.location.origin);
+        const query = new URLSearchParams(window.location.search);
+        // Keep WordPress routing but never include unrelated query data.
+        for (const key of ['page_id', 'pagename', 'p']) {
+            if (query.has(key)) destination.searchParams.set(key, query.get(key));
+        }
+        destination.searchParams.set('share', encodedData);
+        const shareUrl = destination.href;
         const shareText = `🍄 ${data.product || 'Mushroom'} Dose: ${data.dose} for ${data.level} experience (${data.mcg})`;
         
         // Create share modal
@@ -1205,9 +1319,25 @@ function cacheElements() {
     // MODALS
     // ============================================================================
     
+    // Opening an editor fills fields programmatically, bypassing input events.
+    // Start a fresh QR draft here, keeping the draft when a nested dialog closes.
+    function resetEditorQR(modal, type) {
+        const panel = modal.querySelector('[data-adc-modal-qr-panel]');
+        if (!panel) return;
+        panel.hidden = true;
+        panel.querySelector('[data-adc-modal-qr-url]').value = '';
+        const canvas = panel.querySelector('[data-adc-modal-qr-canvas]');
+        canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+        for (const key of ['brand', 'batch', 'lab']) {
+            const field = modal.querySelector('#adc-modal-' + type + '-' + key);
+            if (field) field.value = '';
+        }
+    }
+
     function openStrainModal(editId = null) {
         const modal = elements.strainModal;
         if (!modal) return;
+        resetEditorQR(modal, 'strain');
         const title = modal.querySelector('#adc-strain-modal-title');
         const nameInput = modal.querySelector('#adc-modal-strain-name');
         const compounds = COMPOUNDS;
@@ -1217,7 +1347,7 @@ function cacheElements() {
             nameInput.value = strain.name || '';
             compounds.forEach(c => { const input = modal.querySelector(`#adc-modal-${c}`); if (input) input.value = strain[c] || ''; });
             state.editingStrainId = editId;
-        } else if (state.strainId === 'custom' && (state.customStrain.psilocybin || state.customStrain.psilocin)) {
+        } else if (state.strainId === 'custom') {
             // Copy values from inline custom form
             title.textContent = 'Add Custom Strain';
             nameInput.value = '';
@@ -1241,21 +1371,32 @@ function cacheElements() {
         if (activeModalCleanup) { activeModalCleanup(); activeModalCleanup = null; }
     }
 
+    function readEditorProduct(type) {
+        const edible = type === 'edible';
+        const modal = edible ? elements.edibleModal : elements.strainModal;
+        if (!modal) return null;
+        const name = modal.querySelector(`#adc-modal-${type}-name`).value.trim();
+        if (!name) {
+            adcError(edible ? 'Please enter a product name' : 'Please enter a strain name');
+            return null;
+        }
+        const draft = { name };
+        const prefix = edible ? '#adc-modal-edible-' : '#adc-modal-';
+        for (const key of COMPOUNDS) {
+            draft[key] = readCustomNumber(modal.querySelector(prefix + key));
+        }
+        if (edible) {
+            draft.brand = modal.querySelector('#adc-modal-edible-brand').value.trim();
+            draft.piecesPerPackage = readCustomNumber(modal.querySelector('#adc-modal-edible-pieces'));
+        }
+        const { product, error } = validateCustomProduct(draft, edible ? 'package' : 'gram');
+        if (error) adcError(error);
+        return product;
+    }
+
     function saveStrain() {
-        const modal = elements.strainModal;
-        if (!modal) return;
-        const name = modal.querySelector('#adc-modal-strain-name').value.trim();
-        if (!name) { adcError('Please enter a strain name'); return; }
-        const strainData = {
-            name,
-            psilocybin: parseInt(modal.querySelector('#adc-modal-psilocybin').value) || 0,
-            psilocin: parseInt(modal.querySelector('#adc-modal-psilocin').value) || 0,
-            norpsilocin: parseInt(modal.querySelector('#adc-modal-norpsilocin').value) || 0,
-            baeocystin: parseInt(modal.querySelector('#adc-modal-baeocystin').value) || 0,
-            norbaeocystin: parseInt(modal.querySelector('#adc-modal-norbaeocystin').value) || 0,
-            aeruginascin: parseInt(modal.querySelector('#adc-modal-aeruginascin').value) || 0
-        };
-        if (strainData.psilocybin === 0 && strainData.psilocin === 0) { adcError('Please enter at least Psilocybin or Psilocin values'); return; }
+        const strainData = readEditorProduct('strain');
+        if (!strainData) return;
         const id = state.editingStrainId || ('user-' + Date.now());
         state.customStrains[id] = strainData;
         state.editingStrainId = null;
@@ -1284,39 +1425,32 @@ function cacheElements() {
         updateStrainPotency();
         updateStrainControls();
         updateMushroomResults();
+        updateConverter();
+        announceUpdate();
     }
 
     function openEdibleModal(editId = null) {
         const modal = elements.edibleModal;
         if (!modal) return;
+        resetEditorQR(modal, 'edible');
         const title = modal.querySelector('#adc-edible-modal-title');
         const nameInput = modal.querySelector('#adc-modal-edible-name');
         const brandInput = modal.querySelector('#adc-modal-edible-brand');
         const piecesInput = modal.querySelector('#adc-modal-edible-pieces');
         const compounds = COMPOUNDS;
-        const updateCalcDisplay = () => {
-            const psi = parseInt(modal.querySelector('#adc-modal-edible-psilocybin').value) || 0;
-            const psin = parseInt(modal.querySelector('#adc-modal-edible-psilocin').value) || 0;
-            const pieces = parseInt(piecesInput.value) || 0;
-            const display = modal.querySelector('#adc-modal-mcg-per-piece');
-            if (pieces > 0 && (psi > 0 || psin > 0)) {
-                if (display) display.textContent = formatNumber(Math.round((psi + psin) / pieces)) + ' mcg';
-            } else { if (display) display.textContent = '—'; }
-        };
-        modal.querySelector('#adc-modal-edible-psilocybin').oninput = updateCalcDisplay;
-        modal.querySelector('#adc-modal-edible-psilocin').oninput = updateCalcDisplay;
-        piecesInput.oninput = updateCalcDisplay;
         if (editId && state.customEdibles[editId]) {
             const edible = state.customEdibles[editId];
-            const pieces = edible.piecesPerPackage || 1;
+            // Without the original count, per-piece values cannot be turned
+            // back into package totals. Ask for both instead of assuming one.
+            const count = edible.piecesPerPackage;
+            const pieces = Number.isSafeInteger(count) && count > 0 ? count : '';
             title.textContent = 'Edit Custom Edible';
             nameInput.value = edible.name || '';
             brandInput.value = edible.brand || '';
             piecesInput.value = pieces;
-            compounds.forEach(c => { const input = modal.querySelector(`#adc-modal-edible-${c}`); if (input) input.value = edible[c] ? edible[c] * pieces : ''; });
+            compounds.forEach(c => { const input = modal.querySelector(`#adc-modal-edible-${c}`); if (input) input.value = pieces && edible[c] ? edible[c] * pieces : ''; });
             state.editingEdibleId = editId;
-            updateCalcDisplay();
-        } else if (state.edibleId === 'custom' && (state.customEdible.psilocybin || state.customEdible.psilocin)) {
+        } else if (state.edibleId === 'custom') {
             // Copy values from inline custom form
             title.textContent = 'Add Custom Edible';
             nameInput.value = '';
@@ -1324,15 +1458,12 @@ function cacheElements() {
             piecesInput.value = state.customEdible.piecesPerPackage || '';
             compounds.forEach(c => { const input = modal.querySelector(`#adc-modal-edible-${c}`); if (input) input.value = state.customEdible[c] || ''; });
             state.editingEdibleId = null;
-            updateCalcDisplay();
         } else {
             title.textContent = 'Add Custom Edible';
             nameInput.value = '';
             brandInput.value = '';
             piecesInput.value = '';
             compounds.forEach(c => { const input = modal.querySelector(`#adc-modal-edible-${c}`); if (input) input.value = ''; });
-            const display = modal.querySelector('#adc-modal-mcg-per-piece');
-            if (display) display.textContent = '—';
             state.editingEdibleId = null;
         }
         modal.classList.add('show');
@@ -1348,26 +1479,8 @@ function cacheElements() {
     }
 
     function saveEdible() {
-        const modal = elements.edibleModal;
-        if (!modal) return;
-        const name = modal.querySelector('#adc-modal-edible-name').value.trim();
-        if (!name) { adcError('Please enter a product name'); return; }
-        const pieces = parseInt(modal.querySelector('#adc-modal-edible-pieces').value);
-        if (!pieces || pieces <= 0) { adcError('Please enter the number of pieces per package'); modal.querySelector('#adc-modal-edible-pieces').focus(); return; }
-        const totalPsilocybin = parseInt(modal.querySelector('#adc-modal-edible-psilocybin').value) || 0;
-        const totalPsilocin = parseInt(modal.querySelector('#adc-modal-edible-psilocin').value) || 0;
-        if (totalPsilocybin <= 0 && totalPsilocin <= 0) { adcError('Please enter at least Psilocybin or Psilocin total mcg'); return; }
-        const edibleData = {
-            name,
-            brand: modal.querySelector('#adc-modal-edible-brand').value.trim(),
-            psilocybin: Math.round(totalPsilocybin / pieces),
-            psilocin: Math.round(totalPsilocin / pieces),
-            norpsilocin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-norpsilocin').value) || 0) / pieces),
-            baeocystin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-baeocystin').value) || 0) / pieces),
-            norbaeocystin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-norbaeocystin').value) || 0) / pieces),
-            aeruginascin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-aeruginascin').value) || 0) / pieces),
-            piecesPerPackage: pieces
-        };
+        const edibleData = readEditorProduct('edible');
+        if (!edibleData) return;
         const id = state.editingEdibleId || ('user-' + Date.now());
         state.customEdibles[id] = edibleData;
         state.editingEdibleId = null;
@@ -1396,11 +1509,15 @@ function cacheElements() {
         updateEdibleInfo();
         updateEdibleControls();
         updateEdibleResults();
+        announceUpdate();
     }
 
     async function resetAllData() {
-        if (!await adcConfirm('This will clear all your custom strains, edibles, and preferences. The page will reload. Continue?', { danger: true, title: 'Clear All Data', confirmText: 'Clear Everything' })) return;
-        Object.values(STORAGE_KEYS).forEach(key => safeStorageRemove(key));
+        if (!await adcConfirm('Clear calculator products and preferences, then reload? Your Remember choice and separate QR maker records will be kept.', { danger: true, title: 'Clear All Data', confirmText: 'Clear Everything' })) return;
+        Object.values(STORAGE_KEYS).forEach(key => {
+            if (key !== STORAGE_KEYS.dontkeep) safeStorageRemove(key);
+        });
+        safeStorageRemove(STORAGE_VERSION_KEY);
         safeStorageRemove(COLLAPSE_STORAGE_KEY);
         safeStorageRemove(LEVEL_COLLAPSE_KEY);
         window.location.reload();
@@ -1410,22 +1527,63 @@ function cacheElements() {
     // SHARING
     // ============================================================================
     
-    function checkForSharedDose() {
-        const params = new URLSearchParams(window.location.search);
-        const shareData = params.get('share');
-        if (!shareData) return;
-        try {
-            const data = JSON.parse(decodeURIComponent(atob(shareData)));
-            // Validate structure before use (JS-003 fix).
-            if (!data || typeof data !== 'object' || !data.type) {
-                console.error('Invalid share data: missing required fields');
-                return;
-            }
-            showSharedDosePopup(data);
-        } catch (e) { console.error('Invalid share data:', e); }
+    function isLocalProductId(id) {
+        return /^(user|scan|shared)-/.test(id);
     }
 
-    function showSharedDosePopup(data) {
+    // Both ends of a link use the same existing 100000 ceiling. Copy only
+    // fields needed to identify the product and reproduce its potency.
+    function sharedSnapshot(type, data) {
+        const edible = type === 'edible';
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+        const { product } = validateCustomProduct(data, edible ? 'piece' : 'gram');
+        if (!product || COMPOUNDS.some(key => product[key] > 100000)) return null;
+        if (typeof product.name !== 'string' || !product.name.trim()) return null;
+        const snapshot = { name: product.name.slice(0, 200) };
+        for (const key of COMPOUNDS) snapshot[key] = product[key] || 0;
+        if (edible) {
+            if (product.piecesPerPackage > 100000) return null;
+            snapshot.piecesPerPackage = product.piecesPerPackage;
+            if (typeof product.brand === 'string') snapshot.brand = product.brand.slice(0, 200);
+        }
+        return snapshot;
+    }
+
+    function resolveSharedProduct(data) {
+        if (!data || !['edible', 'mushroom'].includes(data.type)) return null;
+        const edible = data.type === 'edible';
+        if (edible ? !elements.edibleSelect : !elements.strainSelect) return null;
+        const id = edible ? data.edibleId : data.strainId;
+        const payload = edible ? data.edibleData : data.strainData;
+        if (typeof id !== 'string' || !id || id === 'custom') return null;
+        if (isLocalProductId(id)) {
+            const snapshot = sharedSnapshot(data.type, payload);
+            return snapshot ? { edible, snapshot } : null;
+        }
+        // Only a real catalog code can be resolved by ID alone.
+        const catalog = edible ? state.edibles : state.strains;
+        if (payload != null || !catalog.some(item => item.shortCode === id)) return null;
+        return { edible, id };
+    }
+
+    function checkForSharedDose() {
+        const url = new URL(window.location.href);
+        const shareData = url.searchParams.get('share');
+        if (shareData === null) return;
+        url.searchParams.delete('share');
+        history.replaceState(history.state, '', url.href);
+        try {
+            const data = JSON.parse(decodeURIComponent(atob(shareData)));
+            const selection = resolveSharedProduct(data);
+            if (selection) {
+                showSharedDosePopup(data, selection);
+                return;
+            }
+        } catch { /* Malformed links get the same explanation as incompatible ones. */ }
+        adcError('This shared product is unavailable or contains unsupported values. Ask the sender for a new link.');
+    }
+
+    function showSharedDosePopup(data, selection) {
         let breakdownHtml = '';
         if (data.breakdown && data.breakdown.length > 0) {
             breakdownHtml = '<div class="adc-shared-breakdown">';
@@ -1438,81 +1596,27 @@ function cacheElements() {
         // Append inside the calculator container so the ID-prefixed CSS applies
         // (@scope itself was removed in v2.12.50 for Firefox support).
         (document.getElementById('adc-calculator') || document.body).appendChild(popup);
-        window.adcSharedData = data;
-        const cleanUrl = window.location.href.split('share=')[0].replace(/[&?]$/, '');
-        history.replaceState(null, '', cleanUrl);
         popup.querySelector('#adc-close-share-popup').addEventListener('click', () => {
             popup.remove();
-            applySharedData(window.adcSharedData);
-            window.adcSharedData = null;
+            applySharedData(selection);
         });
     }
 
-    function validateStrainData(data) {
-        if (!data || typeof data !== 'object') return null;
-        var allowed = ['name', 'psilocybin', 'psilocin', 'norpsilocin', 'baeocystin', 'norbaeocystin', 'aeruginascin'];
-        var clean = {};
-        allowed.forEach(function(key) {
-            if (key === 'name') {
-                clean[key] = typeof data[key] === 'string' ? data[key].substring(0, 200) : 'Shared Strain';
-            } else {
-                clean[key] = typeof data[key] === 'number' ? Math.max(0, Math.min(data[key], 100000)) : 0;
-            }
-        });
-        return clean;
-    }
-
-    function validateEdibleData(data) {
-        if (!data || typeof data !== 'object') return null;
-        var allowed = ['name', 'brand', 'psilocybin', 'psilocin', 'norpsilocin', 'baeocystin', 'norbaeocystin', 'aeruginascin', 'piecesPerPackage'];
-        var clean = {};
-        allowed.forEach(function(key) {
-            if (key === 'name') {
-                clean[key] = typeof data[key] === 'string' ? data[key].substring(0, 200) : 'Shared Edible';
-            } else if (key === 'brand') {
-                clean[key] = typeof data[key] === 'string' ? data[key].substring(0, 200) : '';
-            } else {
-                clean[key] = typeof data[key] === 'number' ? Math.max(0, Math.min(data[key], 100000)) : 0;
-            }
-        });
-        return clean;
-    }
-
-    function applySharedData(data) {
-        if (!data) return;
-        if (data.type === 'mushroom') {
-            if (data.strainData && data.strainId) {
-                const sharedId = 'shared-' + Date.now();
-                var validated = validateStrainData(data.strainData);
-                if (!validated) return;
-                state.customStrains[sharedId] = validated;
-                saveToStorage(STORAGE_KEYS.customStrains, state.customStrains);
-                populateStrainSelect();
-                state.strainId = sharedId;
-                if (elements.strainSelect) elements.strainSelect.value = sharedId;
-            } else if (data.strainId) {
-                state.strainId = data.strainId;
-                if (elements.strainSelect) elements.strainSelect.value = data.strainId;
-            }
-            handleTabChange('mushrooms');
+    function applySharedData({ edible, snapshot, id }) {
+        if (snapshot) {
+            id = 'shared-' + Date.now();
+            const products = edible ? state.customEdibles : state.customStrains;
+            products[id] = snapshot;
+            saveToStorage(edible ? STORAGE_KEYS.customEdibles : STORAGE_KEYS.customStrains, products);
         }
-        if (data.type === 'edible') {
-            if (data.edibleData && data.edibleId) {
-                const sharedId = 'shared-' + Date.now();
-                var validated = validateEdibleData(data.edibleData);
-                if (!validated) return;
-                state.customEdibles[sharedId] = validated;
-                saveToStorage(STORAGE_KEYS.customEdibles, state.customEdibles);
-                populateEdibleSelect();
-                state.edibleId = sharedId;
-                if (elements.edibleSelect) elements.edibleSelect.value = sharedId;
-            } else if (data.edibleId) {
-                state.edibleId = data.edibleId;
-                if (elements.edibleSelect) elements.edibleSelect.value = data.edibleId;
-            }
-            handleTabChange('edibles');
+        if (edible) {
+            state.edibleId = id;
+            populateEdibleSelect();
+        } else {
+            state.strainId = id;
+            populateStrainSelect();
         }
-        updateAll();
+        handleTabChange(edible ? 'edibles' : 'mushrooms');
     }
 
     // ============================================================================
@@ -1530,6 +1634,21 @@ function cacheElements() {
         return null;
     }
 
+    function showMissingProduct() {
+        // Neither a saved selection nor another payload on the same URL
+        // identifies the product that failed the short-code lookup.
+        state.suspendedSelections = { strainId: state.strainId, edibleId: state.edibleId };
+        state.strainId = '';
+        state.edibleId = '';
+        const notice = document.createElement('div');
+        notice.id = 'adc-missing-product';
+        notice.className = 'adc-input-group adc-box';
+        notice.style.gridColumn = '1 / -1';
+        notice.setAttribute('role', 'alert');
+        document.getElementById('adc-input-section').prepend(notice);
+        notice.textContent = 'Product not found. Check the QR code or select the correct product below to see results.';
+    }
+
     function parseUrlParams() {
         const params = new URLSearchParams(window.location.search);
         const code = params.get('code');
@@ -1537,25 +1656,46 @@ function cacheElements() {
         if (code && (type === 'strain' || type === 'm')) { state.strainId = code; state.activeTab = 'mushrooms'; }
         else if (code && (type === 'edible' || type === 'e')) { state.edibleId = code; state.activeTab = 'edibles'; }
         const compact = params.get('d');
-        if (compact) {
+        const reject = () => adcError('Invalid QR product. Check the whole microgram amounts, allowed ranges and number of pieces. No record was added.');
+        if (compact !== null) {
             const parsed = parseCompactData(compact);
-            if (parsed && parsed.type === 'edible') {
-                const edible = compactToEdible(parsed);
-                if (edible) addScannedEdible(edible);
-            } else if (parsed) {
-                const strain = compactToStrain(parsed);
-                if (strain) addScannedStrain(strain);
+            if (!parsed) return reject();
+            const edible = parsed.type === 'edible';
+            const product = edible ? compactToEdible(parsed) : compactToStrain(parsed);
+            if (!product) return reject();
+            // A compact scan also suppresses legacy parameters on the server.
+            // Remove those stale parameters so reload cannot queue a second item.
+            const keys = ['d', 'data', 'strain'];
+            for (const key of ['type', 't']) {
+                if (params.get(key) === 'edible') keys.push(key);
             }
+            if (edible) addScannedEdible(product, keys);
+            else addScannedStrain(product, keys);
             return;
         }
-        const data = params.get('data');
-        if (data) {
-            const parsed = parseLegacyData(data);
-            if (parsed) addScannedStrain(parsed);
+        if (params.has('data')) {
+            const parsed = parseLegacyData(params.get('data'));
+            if (!parsed) return reject();
+            addScannedStrain(parsed, ['data']);
+            return;
         }
-        if (!code && type === 'edible' && params.get('total_mg')) {
+        if (!code && type !== 'edible' && params.has('strain')) {
+            const fields = { name: params.get('strain'), batch: params.get('batch') };
+            for (const key of COMPOUNDS) fields[key] = params.get(key);
+            const strain = compactToStrain(fields);
+            if (!strain || !fields.name) return reject();
+            addScannedStrain(strain, ['strain', 'batch', ...COMPOUNDS]);
+            return;
+        }
+        if (!code && type === 'edible' && params.has('total_mg')) {
             const edible = parseEdibleLegacyParams(params);
-            if (edible) addScannedEdible(edible);
+            if (!edible) return reject();
+            addScannedEdible(edible, [
+                params.get('type') ? 'type' : 't',
+                params.get('pname') ? 'pname' : 'name',
+                'pieces', 'pieces_per_package',
+                'total_mg', 'brand', 'batch'
+            ]);
         }
     }
 
@@ -1568,7 +1708,7 @@ function cacheElements() {
     };
 
     // Scanned QR data is unverified maker input: anyone can hand-write a ?d=
-    // URL claiming any potency. Clamp on the read side to the same ceilings
+    // URL claiming any potency. Reject values outside the same ceilings
     // the generator enforces (ADC.MakerQR validate()), so a crafted code can
     // never push the calculator into recommending from an absurd potency.
     // Keep in sync with STRAIN_MAX / EDIBLE_MAX / PIECES_MAX in adc-maker-qr.js.
@@ -1578,104 +1718,108 @@ function cacheElements() {
 
     function parseCompactData(d) {
         const out = {};
-        d.split('~').forEach(part => {
+        for (const part of d.split('~')) {
             const sep = part.indexOf('_');
-            if (sep < 0) return;
+            if (sep < 0) continue;
             const k = part.slice(0, sep);
-            const raw = part.slice(sep + 1);
+            if (!Object.prototype.hasOwnProperty.call(COMPACT_TO_KEY, k)) continue;
             const key = COMPACT_TO_KEY[k];
-            if (!key) return;
-            // URLSearchParams.get('d') already percent-decoded the value once;
-            // decoding again here corrupted names containing literal %-escapes
-            // (e.g. "Lot%41B" scanned back as "LotAB").
-            out[key] = raw;
-        });
+            if (key in out) return null;
+            // URLSearchParams already decoded the whole payload once.
+            out[key] = part.slice(sep + 1);
+        }
         if (out.type === 's') out.type = 'strain';
         else if (out.type === 'e') out.type = 'edible';
-        return Object.keys(out).length ? out : null;
+        else return null;
+        return out;
+    }
+
+    // Validate the complete token before converting. Prefix parsing and
+    // clamping can both create an apparently valid but different product.
+    function scanQuantity(value, max) {
+        if (!/^[0-9]+(?:\.0+)?$/.test(value)) return null;
+        const amount = Number(value);
+        return amount <= max ? amount : null;
+    }
+
+    function scanCompounds(p, max) {
+        const compounds = {};
+        for (const key of COMPOUNDS) {
+            const amount = scanQuantity(p[key] ?? '0', max);
+            if (amount === null) return null;
+            compounds[key] = amount;
+        }
+        return compounds.psilocybin || compounds.psilocin ? compounds : null;
     }
 
     function compactToStrain(p) {
-        const num = (k) => Math.min(SCAN_STRAIN_MAX, Math.max(0, parseInt(p[k] || '0', 10) || 0));
-        const result = {
-            name: p.name || 'Scanned Strain',
-            psilocybin: num('psilocybin'),
-            psilocin: num('psilocin'),
-            norpsilocin: num('norpsilocin'),
-            baeocystin: num('baeocystin'),
-            norbaeocystin: num('norbaeocystin'),
-            aeruginascin: num('aeruginascin'),
-            brand: p.brand || '',
-            batchNumber: p.batch || '',
-            lab: p.lab || ''
+        const compounds = scanCompounds(p, SCAN_STRAIN_MAX);
+        if (!compounds) return null;
+        return {
+            name: p.name || 'Scanned Strain', ...compounds,
+            brand: p.brand || '', batchNumber: p.batch || '', lab: p.lab || ''
         };
-        return (result.psilocybin > 0 || result.psilocin > 0) ? result : null;
     }
 
     function compactToEdible(p) {
-        const num = (k) => Math.min(SCAN_EDIBLE_MAX, Math.max(0, parseInt(p[k] || '0', 10) || 0));
-        const pieces = Math.min(SCAN_PIECES_MAX, Math.max(0, parseInt(p.pieces || '0', 10) || 0));
-        if (!p.name || pieces <= 0) return null;
+        const compounds = scanCompounds(p, SCAN_EDIBLE_MAX);
+        const pieces = scanQuantity(p.pieces, SCAN_PIECES_MAX);
+        if (!p.name || !pieces || !compounds) return null;
         return {
-            name: p.name,
-            brand: p.brand || '',
-            psilocybin: num('psilocybin'),
-            psilocin: num('psilocin'),
-            norpsilocin: num('norpsilocin'),
-            baeocystin: num('baeocystin'),
-            norbaeocystin: num('norbaeocystin'),
-            aeruginascin: num('aeruginascin'),
-            piecesPerPackage: pieces,
-            batchNumber: p.batch || '',
-            lab: p.lab || ''
+            name: p.name, ...compounds, piecesPerPackage: pieces,
+            brand: p.brand || '', batchNumber: p.batch || '', lab: p.lab || ''
         };
     }
 
     function parseLegacyData(dataString) {
-        const result = { name: 'Scanned Strain', ...createEmptyCompounds() };
-        dataString.split(',').forEach(pair => {
-            const [key, value] = pair.split(':');
-            if (key && value !== undefined) {
-                const cleanKey = key.trim().toLowerCase();
-                const cleanValue = value.trim();
-                if (cleanKey === 'name') result.name = cleanValue;
-                else if (result.hasOwnProperty(cleanKey)) result[cleanKey] = Math.min(SCAN_STRAIN_MAX, Math.max(0, parseInt(cleanValue, 10) || 0));
-            }
-        });
-        return (result.psilocybin > 0 || result.psilocin > 0) ? result : null;
+        const fields = {};
+        for (const pair of dataString.split(',')) {
+            const at = pair.indexOf(':');
+            if (at < 0) continue;
+            const key = pair.slice(0, at).trim().toLowerCase();
+            if (key !== 'name' && !COMPOUNDS.includes(key)) continue;
+            if (key in fields) return null;
+            fields[key] = pair.slice(at + 1).trim();
+        }
+        return compactToStrain(fields);
     }
 
-    // 'pname' first; 'name' fallback for pre-2.26.0 codes (post-slug query var collision).
     function parseEdibleLegacyParams(params) {
         const name = (params.get('pname') || params.get('name') || '').trim();
-        const totalMg = parseInt(params.get('total_mg') || '0', 10) || 0;
-        const pieces = Math.min(SCAN_PIECES_MAX, parseInt(params.get('pieces') || params.get('pieces_per_package') || '0', 10) || 0);
-        if (!name || totalMg <= 0 || pieces <= 0) return null;
+        const total = params.get('total_mg');
+        const pieces = scanQuantity(params.get('pieces') ?? params.get('pieces_per_package'), SCAN_PIECES_MAX);
+        if (params.has('pieces_per_package') && scanQuantity(params.get('pieces_per_package'), SCAN_PIECES_MAX) !== pieces) return null;
+        if (!name || !pieces || !/^[0-9]+(?:\.[0-9]{1,3}0*)?$/.test(total)) return null;
+        const psilocybin = Math.round(Math.round(Number(total) * 1000) / pieces);
+        if (!psilocybin || psilocybin > SCAN_EDIBLE_MAX) return null;
         return {
-            name: name,
-            brand: (params.get('brand') || '').trim(),
-            psilocybin: Math.min(SCAN_EDIBLE_MAX, Math.round((totalMg * 1000) / pieces)),
-            psilocin: 0,
-            norpsilocin: 0,
-            baeocystin: 0,
-            norbaeocystin: 0,
-            aeruginascin: 0,
-            piecesPerPackage: pieces,
+            name, brand: (params.get('brand') || '').trim(),
+            ...createEmptyCompounds(), psilocybin, piecesPerPackage: pieces,
             batchNumber: (params.get('batch') || '').trim()
         };
     }
 
-    function addScannedStrain(strainData) {
+    // Remove only the consumed scan fields. Plain WordPress permalinks need
+    // page_id to reopen the calculator when the user refreshes.
+    function clearScanFromUrl(keys, hash) {
+        const url = new URL(window.location.href);
+        keys.forEach(key => url.searchParams.delete(key));
+        url.hash = hash;
+        window.history.replaceState(window.history.state, document.title, url.href);
+    }
+
+    function addScannedStrain(strainData, scanKeys) {
         const id = 'scan-' + Date.now();
         strainData.scannedAt = Date.now();
         state.scannedStrains[id] = strainData;
         saveToStorage(STORAGE_KEYS.scannedStrains, state.scannedStrains);
         state.strainId = id;
         populateStrainSelect();
-        window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
+        state.activeTab = 'mushrooms';
+        clearScanFromUrl(scanKeys, '#mushrooms');
     }
 
-    function addScannedEdible(edibleData) {
+    function addScannedEdible(edibleData, scanKeys) {
         const id = 'scan-' + Date.now();
         edibleData.scannedAt = Date.now();
         state.scannedEdibles[id] = edibleData;
@@ -1683,9 +1827,7 @@ function cacheElements() {
         state.edibleId = id;
         state.activeTab = 'edibles';
         populateEdibleSelect();
-        // Preserve '#edibles' hash so init's getTabFromUrl picks up the right tab
-        // after we strip the query params.
-        window.history.replaceState({}, document.title, window.location.origin + window.location.pathname + '#edibles');
+        clearScanFromUrl(scanKeys, '#edibles');
     }
 
     // ============================================================================
@@ -1699,10 +1841,10 @@ function cacheElements() {
             modal.id = 'adc-submit-modal';
             modal.className = 'adc-modal-overlay';
             modal.innerHTML = `
-                <div class="adc-modal adc-submit-modal">
+                <div class="adc-modal adc-submit-modal" role="dialog" aria-modal="true" aria-labelledby="adc-submit-title">
                     <div class="adc-modal-header">
-                        <h3>Submit to Church of Ambrosia</h3>
-                        <button type="button" class="adc-modal-close" data-action="close-submit-modal">X</button>
+                        <h3 id="adc-submit-title">Submit to Church of Ambrosia</h3>
+                        <button type="button" class="adc-modal-close" aria-label="Close submission" data-action="close-submit-modal">X</button>
                     </div>
                     <div class="adc-modal-body">
                         <p class="adc-submit-intro">Help grow our database! Submit your strain or edible data for review. Once approved, it will be available to everyone.</p>
@@ -1745,20 +1887,28 @@ function cacheElements() {
             previewHtml += `Psilocin: ${data.psilocin || 0} mcg/g`;
         } else {
             previewHtml += `Psilocybin: ${data.psilocybin || 0} mcg/piece<br>`;
-            previewHtml += `Pieces per Package: ${data.piecesPerPackage || 1}`;
+            previewHtml += `Psilocin: ${data.psilocin || 0} mcg/piece<br>`;
+            previewHtml += `Pieces per Package: ${data.piecesPerPackage}`;
         }
         previewEl.innerHTML = previewHtml;
         modal.classList.add('show');
+        submitModalCleanup = trapFocus(modal);
     }
 
     function closeSubmitModal() {
         const modal = document.getElementById('adc-submit-modal');
-        if (modal) modal.classList.remove('show');
+        if (modal) {
+            modal.classList.remove('show');
+            delete modal.dataset.submitData;
+            modal.querySelector('#adc-submit-preview-content').textContent = '';
+        }
+        submitModalCleanup?.();
+        submitModalCleanup = null;
     }
 
     async function doSubmit() {
         const modal = document.getElementById('adc-submit-modal');
-        if (!modal) return;
+        if (!modal?.classList.contains('show') || !modal.dataset.submitData) return;
         // Honeypot check: bots fill in the hidden website field
         const honeypot = document.getElementById('adc-submit-website');
         if (honeypot && honeypot.value) { closeSubmitModal(); return; }
@@ -1782,8 +1932,8 @@ function cacheElements() {
             });
             const result = await response.json();
             if (response.ok && result.success) {
-                adcSuccess('Thank you! Your submission has been received and will be reviewed by our team.');
                 closeSubmitModal();
+                adcSuccess('Thank you! Your submission has been received and will be reviewed by our team.');
                 document.getElementById('adc-submit-name').value = '';
                 document.getElementById('adc-submit-email').value = '';
                 document.getElementById('adc-submit-notes').value = '';
@@ -1800,41 +1950,13 @@ function cacheElements() {
     }
 
     function submitStrain() {
-        const modal = elements.strainModal;
-        if (!modal) return;
-        const name = modal.querySelector('#adc-modal-strain-name').value.trim();
-        if (!name) { adcError('Please enter a strain name first.'); return; }
-        const data = {
-            name,
-            psilocybin: parseInt(modal.querySelector('#adc-modal-psilocybin').value) || 0,
-            psilocin: parseInt(modal.querySelector('#adc-modal-psilocin').value) || 0,
-            norpsilocin: parseInt(modal.querySelector('#adc-modal-norpsilocin').value) || 0,
-            baeocystin: parseInt(modal.querySelector('#adc-modal-baeocystin').value) || 0,
-            norbaeocystin: parseInt(modal.querySelector('#adc-modal-norbaeocystin').value) || 0,
-            aeruginascin: parseInt(modal.querySelector('#adc-modal-aeruginascin').value) || 0
-        };
-        showSubmitModal('strain', data);
+        const data = readEditorProduct('strain');
+        if (data) showSubmitModal('strain', data);
     }
 
     function submitEdible() {
-        const modal = elements.edibleModal;
-        if (!modal) return;
-        const name = modal.querySelector('#adc-modal-edible-name').value.trim();
-        if (!name) { adcError('Please enter a product name first.'); return; }
-        const totalPsilocybin = parseInt(modal.querySelector('#adc-modal-edible-psilocybin').value) || 0;
-        const pieces = parseInt(modal.querySelector('#adc-modal-edible-pieces').value) || 1;
-        const data = {
-            name,
-            brand: modal.querySelector('#adc-modal-edible-brand').value.trim(),
-            psilocybin: Math.round(totalPsilocybin / pieces),
-            psilocin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-psilocin').value) || 0) / pieces),
-            norpsilocin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-norpsilocin').value) || 0) / pieces),
-            baeocystin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-baeocystin').value) || 0) / pieces),
-            norbaeocystin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-norbaeocystin').value) || 0) / pieces),
-            aeruginascin: Math.round((parseInt(modal.querySelector('#adc-modal-edible-aeruginascin').value) || 0) / pieces),
-            piecesPerPackage: pieces
-        };
-        showSubmitModal('edible', data);
+        const data = readEditorProduct('edible');
+        if (data) showSubmitModal('edible', data);
     }
 
     function resetTolerance() {
@@ -1934,12 +2056,7 @@ function cacheElements() {
     }
 
     function getSavedCollapseState() {
-        try {
-            const data = localStorage.getItem(COLLAPSE_STORAGE_KEY);
-            return data ? JSON.parse(data) : {};
-        } catch (e) {
-            return {};
-        }
+        return loadFromStorage(COLLAPSE_STORAGE_KEY);
     }
 
     function saveCollapseState() {
@@ -1950,9 +2067,7 @@ function cacheElements() {
         sections.forEach(s => {
             obj[s.dataset.section] = s.classList.contains('adc-collapsed');
         });
-        try {
-            localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(obj));
-        } catch (e) { /* ignore */ }
+        saveToStorage(COLLAPSE_STORAGE_KEY, obj);
     }
 
     function collapseSection(section, btn, animate) {
@@ -2121,7 +2236,7 @@ function cacheElements() {
             // The HTML ships with adc-collapsed on adjustments to prevent FOUC,
             // so we must explicitly expand when saved state says expanded.
             const saved = getSavedCollapseState();
-            if (saved[sectionName] === true || (saved[sectionName] === undefined && sectionName === 'adjustments')) {
+            if (saved[sectionName] === true || (saved[sectionName] !== false && sectionName === 'adjustments')) {
                 collapseSection(section, btn, false);
             } else if (saved[sectionName] === false && section.classList.contains('adc-collapsed')) {
                 expandSection(section, btn);
@@ -2166,6 +2281,7 @@ function cacheElements() {
     // ============================================================================
     
     function handleTabChange(tab) {
+        if (tab === 'edibles' ? !elements.contentEdibles : !elements.contentMushrooms) return;
         if (elements.calculator) elements.calculator.classList.toggle('adc-tab-edibles', tab === 'edibles');
         state.activeTab = tab;
         const newHash = tab === 'edibles' ? '#edibles' : '#mushrooms';
@@ -2183,62 +2299,55 @@ function cacheElements() {
         initCollapsible();
     }
 
-    function handleWeightChange(e) {
-        const value = parseFloat(e.target.value);
+    // A partial edit can itself be a valid number (e.g. 99 on the way to
+    // 999). Preview it without changing what a preference save would store.
+    const previewWeight = debounce(input => {
+        if (!weightEdited || document.activeElement !== input) return;
         const limits = WEIGHT_LIMITS[state.displayUnit];
-        
-        // Clear validation state on input
+        const value = input.valueAsNumber;
+        const valid = value >= limits.min && value <= limits.max;
+        const lbs = valid ? (state.displayUnit === 'lbs' ? value : kgToLbs(value)) : state.weightLbs;
+        if (state.activeTab === 'mushrooms') updateMushroomResults(lbs);
+        else updateEdibleResults(lbs);
+        announceUpdate(lbs);
+    }, 150);
+
+    let weightEdited = false;
+
+    function handleWeightChange(e) {
+        weightEdited = true;
+        const value = e.target.valueAsNumber;
+        const limits = WEIGHT_LIMITS[state.displayUnit];
         clearInputError(e.target);
-        
-        // Handle empty/invalid input
-        if (isNaN(value) || e.target.value.trim() === '') {
-            // Don't update state for empty input, let blur handle it
-            return;
-        }
-        
-        // Bug fix: Reject negative values with visual feedback
         if (value < 0) {
             showInputError(e.target, 'Weight cannot be negative');
             e.target.value = '';
-            return;
-        }
-        
-        // Show warning if outside limits (but still allow typing)
-        if (value < limits.min) {
+        } else if (value < limits.min) {
             showInputWarning(e.target, `Minimum: ${limits.min} ${state.displayUnit}`);
         } else if (value > limits.max) {
             showInputWarning(e.target, `Maximum: ${limits.max} ${state.displayUnit}`);
         }
-        
-        state.weightLbs = state.displayUnit === 'lbs' ? value : kgToLbs(value);
-        debouncedUpdateAll();
+        previewWeight(e.target);
     }
 
     function handleWeightBlur(e) {
-        const value = parseFloat(e.target.value);
+        // Simply tabbing through a rounded conversion must keep its precision.
+        if (!weightEdited) return;
+        weightEdited = false;
+        const value = e.target.valueAsNumber;
         const limits = WEIGHT_LIMITS[state.displayUnit];
-        
-        // Handle empty input - restore last valid value
-        if (isNaN(value) || e.target.value.trim() === '') {
-            updateWeightDisplay();
-            clearInputError(e.target);
+        clearInputError(e.target);
+        if (!Number.isFinite(value)) {
+            updateAll();
             return;
         }
-        
-        // Clamp and show message if needed
-        if (value < limits.min) {
-            state.weightLbs = state.displayUnit === 'lbs' ? limits.min : kgToLbs(limits.min);
-            showInputError(e.target, `Adjusted to minimum: ${limits.min} ${state.displayUnit}`);
+        const adjusted = clamp(value, limits.min, limits.max);
+        state.weightLbs = state.displayUnit === 'lbs' ? adjusted : kgToLbs(adjusted);
+        if (adjusted !== value) {
+            const bound = value < limits.min ? 'minimum' : 'maximum';
+            showInputError(e.target, `Adjusted to ${bound}: ${adjusted} ${state.displayUnit}`);
             setTimeout(() => clearInputError(e.target), 3000);
-        } else if (value > limits.max) {
-            state.weightLbs = state.displayUnit === 'lbs' ? limits.max : kgToLbs(limits.max);
-            showInputError(e.target, `Adjusted to maximum: ${limits.max} ${state.displayUnit}`);
-            setTimeout(() => clearInputError(e.target), 3000);
-        } else {
-            clearInputError(e.target);
         }
-        
-        updateWeightDisplay();
         savePreferences();
         updateAll();
     }
@@ -2306,34 +2415,35 @@ function cacheElements() {
         savePreferences();
     }
 
-    function handleSensitivitySlider(e) {
-        state.sensitivity = parseInt(e.target.value);
-        if (elements.sensitivityInput) elements.sensitivityInput.value = state.sensitivity;
+    function handleSensitivityChange(e) {
+        const value = e.target.valueAsNumber;
+        const next = Number.isFinite(value) ? clamp(Math.trunc(value), 10, 300) : state.sensitivity;
+        e.target.value = next;
+        if (next === state.sensitivity) return;
+        state.sensitivity = next;
         updateAll();
-        // F-007: Update aria-valuetext for accessibility
-        updateSensitivityAria(state.sensitivity);
         refreshAdjustmentsSummary();
         savePreferences();
     }
 
-    function handleSensitivityInput(e) {
-        // Parse and validate input value
-        let v = parseInt(e.target.value);
-        if (isNaN(v)) v = 100;
-        
-        // Bug fix: Clamp to valid range (10-300)
-        v = clamp(v, 10, 300);
-        
-        // Update state
-        state.sensitivity = v;
-        
-        // Bug fix: Always sync slider and update input with clamped value
-        if (elements.sensitivitySlider) elements.sensitivitySlider.value = v;
-        e.target.value = v;
-        
-        updateAll();
-        updateSensitivityAria(v);
-        refreshAdjustmentsSummary();
+    function saveProductChoice(key) {
+        if (state.suspendedSelections?.[key] !== undefined) {
+            // A blank Custom draft or an invalid local record is not a recovery.
+            const product = key === 'strainId' ? getCurrentStrain() : getCurrentEdible();
+            if (!product) return;
+            delete state.suspendedSelections[key];
+            const notice = document.getElementById('adc-missing-product');
+            if (notice) {
+                notice.remove();
+                // Don't replay a conflicting scan or share on the next reload.
+                const keys = ['error', 'code', 'd', 'data', 'strain', 'share'];
+                const params = new URLSearchParams(window.location.search);
+                for (const alias of ['type', 't']) {
+                    if (params.get(alias) === 'edible') keys.push(alias);
+                }
+                clearScanFromUrl(keys, window.location.hash);
+            }
+        }
         savePreferences();
     }
 
@@ -2352,7 +2462,8 @@ function cacheElements() {
         updateStrainPotency();
         updateMushroomResults();
         updateConverter();
-        savePreferences();
+        announceUpdate();
+        saveProductChoice('strainId');
     }
 
     function handleEdibleChange(e) {
@@ -2369,7 +2480,29 @@ function cacheElements() {
         updateEdibleControls();
         updateEdibleInfo();
         updateEdibleResults();
-        savePreferences();
+        announceUpdate();
+        saveProductChoice('edibleId');
+    }
+
+    function readCustomNumber(input) {
+        // Browsers also expose an unfinished number (e.g. "-") as an empty
+        // string. Only a genuinely blank optional compound means zero.
+        return input.value === '' && !input.validity.badInput ? 0 : input.valueAsNumber;
+    }
+
+    function bindCustomInputs(wrapper, draft, storageKey) {
+        wrapper?.addEventListener('input', event => {
+            const input = event.target;
+            const field = input.dataset.field || input.dataset.compound;
+            if (!field) return;
+            // Retain the draft without substituting a different potency. The
+            // selection validator gates every use, including after reload.
+            draft[field] = readCustomNumber(input);
+            saveToStorage(storageKey, draft);
+            const key = wrapper === elements.customStrainWrapper ? 'strainId' : 'edibleId';
+            if (state.suspendedSelections?.[key] !== undefined) saveProductChoice(key);
+            updateAll();
+        });
     }
 
     function handleConverterMcg() {
@@ -2452,15 +2585,20 @@ function cacheElements() {
         elements.weightInput?.addEventListener('blur', handleWeightBlur);
         elements.unitToggle?.forEach(btn => btn.addEventListener('click', handleUnitToggle));
         elements.toleranceSelect?.addEventListener('change', handleToleranceChange);
-        elements.sensitivitySlider?.addEventListener('input', handleSensitivitySlider);
-        elements.sensitivityInput?.addEventListener('input', handleSensitivityInput);
-        elements.sensitivityInput?.addEventListener('change', handleSensitivityInput);
-        elements.sensitivityInput?.addEventListener('blur', handleSensitivityInput);
+        // Sliders emit complete values. Leave the number field alone until
+        // commit so the first digit of 125 isn't rewritten as 10.
+        elements.sensitivitySlider?.addEventListener('input', handleSensitivityChange);
+        elements.sensitivityInput?.addEventListener('change', handleSensitivityChange);
+        elements.sensitivityInput?.addEventListener('blur', handleSensitivityChange);
         elements.strainSelect?.addEventListener('change', handleStrainChange);
         elements.edibleSelect?.addEventListener('change', handleEdibleChange);
         elements.mcgInput?.addEventListener('input', handleConverterMcg);
         elements.gramsInput?.addEventListener('input', handleConverterGrams);
         elements.storageConsent?.addEventListener('change', function() {
+            if (this.checked && !canUseStorageVersion()) {
+                state.storageConsent = this.checked = false;
+                return;
+            }
             state.storageConsent = this.checked;
             if (this.checked) {
                 // User wants to remember settings - remove DONTKEEP and save ALL current data
@@ -2474,18 +2612,8 @@ function cacheElements() {
                 safeStorageSet(STORAGE_KEYS.dontkeep, 'true');
             }
         });
-        document.querySelectorAll('#adc-custom-strain-wrapper input').forEach(input => {
-            input.addEventListener('input', function() {
-                const key = this.dataset.compound;
-                if (key) { state.customStrain[key] = Math.max(0, parseInt(this.value) || 0); if (parseInt(this.value) < 0) this.value = 0; saveToStorage(STORAGE_KEYS.customStrain, state.customStrain); updateStrainPotency(); updateMushroomResults(); updateConverter(); }
-            });
-        });
-        document.querySelectorAll('#adc-custom-edible-wrapper input').forEach(input => {
-            input.addEventListener('input', function() {
-                const key = this.dataset.field || this.dataset.compound;
-                if (key) { state.customEdible[key] = Math.max(0, parseInt(this.value) || 0); if (parseInt(this.value) < 0) this.value = 0; saveToStorage(STORAGE_KEYS.customEdible, state.customEdible); updateEdibleInfo(); updateEdibleResults(); }
-            });
-        });
+        bindCustomInputs(elements.customStrainWrapper, state.customStrain, STORAGE_KEYS.customStrain);
+        bindCustomInputs(elements.customEdibleWrapper, state.customEdible, STORAGE_KEYS.customEdible);
         document.addEventListener('click', function(e) {
             if (e.target.classList.contains('adc-details-toggle')) {
                 const levelId = e.target.dataset.level;
@@ -2507,20 +2635,7 @@ function cacheElements() {
                     const data = JSON.parse(decoded);
                     handleShareAction(data, shareDataRaw);
                 } catch (err) {
-                    console.error('Share data parse error:', err, shareDataRaw);
-                    // JS-004 fix: notify user rather than silently falling back.
                     adcError('Share data is invalid. Please refresh the page.');
-                    const baseUrl = window.location.origin + window.location.pathname;
-                    const shareUrl = baseUrl + '?share=' + encodeURIComponent(shareDataRaw);
-                    if (navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText(shareUrl).then(() => {
-                            adcSuccess('Link copied to clipboard!');
-                        }).catch(() => {
-                            adcPrompt('Copy this link:', { defaultValue: shareUrl, title: 'Share Link' });
-                        });
-                    } else {
-                        adcPrompt('Copy this link:', { defaultValue: shareUrl, title: 'Share Link' });
-                    }
                 }
             }
         });
@@ -2609,19 +2724,30 @@ function cacheElements() {
 	}
 		cacheElements();
 		loadPreferences();
-		// Apply admin-configured defaults if no saved preference exists (JS-005 fix).
-		if ( ! state.strainId && state.config.defaultStrain ) {
-			state.strainId = state.config.defaultStrain;
-		}
-		if ( ! state.edibleId && state.config.defaultEdible ) {
-			state.edibleId = state.config.defaultEdible;
-		}
 		loadLevelCollapseState();
-		parseUrlParams();
+		const params = new URLSearchParams( window.location.search );
+		const missingCode = params.get( 'error' ) === 'not_found' && params.has( 'code' );
+		if ( missingCode ) {
+			showMissingProduct();
+		} else {
+			// Apply admin-configured defaults if no saved preference exists (JS-005 fix).
+			if ( ! state.strainId && state.config.defaultStrain ) {
+				state.strainId = state.config.defaultStrain;
+			}
+			if ( ! state.edibleId && state.config.defaultEdible ) {
+				state.edibleId = state.config.defaultEdible;
+			}
+			parseUrlParams();
+		}
 		const urlTab = getTabFromUrl();
-	if (urlTab) {
-		state.activeTab = urlTab;
-	}
+		// Ignore links to panels omitted by the shortcode, including hash overrides.
+		if ( elements.contentEdibles && ! elements.contentMushrooms ) {
+			state.activeTab = 'edibles';
+		} else if ( elements.contentMushrooms && ! elements.contentEdibles ) {
+			state.activeTab = 'mushrooms';
+		} else if ( urlTab ) {
+			state.activeTab = urlTab;
+		}
 		const searchParams    = new URLSearchParams( window.location.search );
 		const typeParam       = searchParams.get( 'type' ) || searchParams.get( 't' );
 		const urlSpecifiedTab = urlTab || typeParam === 'edible' || typeParam === 'strain' || typeParam === 'e' || typeParam === 'm';
@@ -2658,11 +2784,11 @@ function cacheElements() {
 	}
 		elements.unitToggle?.forEach( b => { b.classList.toggle( 'active', b.dataset.unit === state.displayUnit ); b.setAttribute( 'aria-pressed', b.dataset.unit === state.displayUnit ? 'true' : 'false' ); } );
 	if (elements.storageConsent) {
-		const dontkeep                  = safeStorageGet( STORAGE_KEYS.dontkeep );
-		elements.storageConsent.checked = dontkeep !== 'true';
-		state.storageConsent            = dontkeep !== 'true';
+		elements.storageConsent.checked = state.storageConsent;
 	}
-		checkForSharedDose();
+		if ( ! missingCode ) {
+			checkForSharedDose();
+		}
 		updateAll();
 		initCollapsible();
 		initLevelCollapse();

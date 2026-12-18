@@ -11,6 +11,10 @@
     
     function updateWeightDisplay() {
         if (!elements.weightInput) return;
+        const limits = WEIGHT_LIMITS[state.displayUnit];
+        elements.weightInput.min = limits.min;
+        elements.weightInput.max = limits.max;
+        if (weightEdited) return;
         elements.weightInput.value = state.displayUnit === 'lbs' ? Math.round(state.weightLbs) : Math.round(lbsToKg(state.weightLbs));
     }
 
@@ -56,8 +60,22 @@
     }
 
     function updateSensitivityDisplay() {
-        if (elements.sensitivitySlider) elements.sensitivitySlider.value = state.sensitivity;
-        if (elements.sensitivityInput) elements.sensitivityInput.value = state.sensitivity;
+        if (elements.sensitivitySlider) {
+            elements.sensitivitySlider.value = state.sensitivity;
+            updateSensitivityAria(state.sensitivity);
+        }
+        if (elements.sensitivityInput && document.activeElement !== elements.sensitivityInput) {
+            elements.sensitivityInput.value = state.sensitivity;
+        }
+    }
+
+    function populateCustomInputs(wrapper, draft) {
+        if (!wrapper) return;
+        // A saved product may be selected on reload. Keep the hidden inline
+        // fields in sync too, so selecting Custom reveals what is calculated.
+        wrapper.querySelectorAll('input').forEach(input => {
+            input.value = draft[input.dataset.field || input.dataset.compound] || '';
+        });
     }
 
     function populateStrainSelect() {
@@ -90,6 +108,7 @@
             html += '</optgroup>';
         }
         elements.strainSelect.innerHTML = html;
+        populateCustomInputs(elements.customStrainWrapper, state.customStrain);
         if (state.strainId) {
             // If custom is selected but values are empty, revert to no selection
             if (state.strainId === 'custom' && isCustomEmpty(state.customStrain)) {
@@ -100,13 +119,6 @@
                 elements.strainSelect.value = state.strainId;
                 if (elements.customStrainWrapper) {
                     elements.customStrainWrapper.style.display = state.strainId === 'custom' ? '' : 'none';
-                    if (state.strainId === 'custom') {
-                        // Populate inputs with saved values
-                        elements.customStrainWrapper.querySelectorAll('input[data-compound]').forEach(input => {
-                            const c = input.dataset.compound;
-                            input.value = state.customStrain[c] || '';
-                        });
-                    }
                 }
             }
         }
@@ -148,6 +160,7 @@
             html += '</optgroup>';
         }
         elements.edibleSelect.innerHTML = html;
+        populateCustomInputs(elements.customEdibleWrapper, state.customEdible);
         if (state.edibleId) {
             // If custom is selected but values are empty, revert to no selection
             if (state.edibleId === 'custom' && isCustomEmpty(state.customEdible)) {
@@ -158,21 +171,34 @@
                 elements.edibleSelect.value = state.edibleId;
                 if (elements.customEdibleWrapper) {
                     elements.customEdibleWrapper.style.display = state.edibleId === 'custom' ? '' : 'none';
-                    if (state.edibleId === 'custom') {
-                        // Populate inputs with saved values
-                        elements.customEdibleWrapper.querySelectorAll('input[data-compound]').forEach(input => {
-                            const c = input.dataset.compound;
-                            input.value = state.customEdible[c] || '';
-                        });
-                        const piecesInput = elements.customEdibleWrapper.querySelector('input[data-field="piecesPerPackage"]');
-                        if (piecesInput && state.customEdible.piecesPerPackage) piecesInput.value = state.customEdible.piecesPerPackage;
-                    }
                 }
             }
         }
     }
 
+    function updateCustomFeedback(type, select, wrapper) {
+        if (!select) return;
+        const error = getCustomSelection(type)?.error;
+        let message = select.parentElement.querySelector('.adc-input-error-msg');
+        if (!error) {
+            message?.remove();
+            return;
+        }
+        const inline = select.value === 'custom';
+        const target = inline && wrapper ? wrapper : select.parentElement;
+        if (!message) {
+            message = document.createElement('div');
+            message.className = 'adc-input-error-msg';
+            message.setAttribute('role', 'status');
+            message.style.display = 'block';
+        }
+        if (message.parentElement !== target) target.appendChild(message);
+        const text = inline || select.value.startsWith('scan-') ? error : 'Edit this product. ' + error;
+        if (message.textContent !== text) message.textContent = text;
+    }
+
     function updateStrainPotency() {
+        updateCustomFeedback('strain', elements.strainSelect, elements.customStrainWrapper);
         if (!elements.strainPotency) return;
         const strain = getCurrentStrain();
         if (!strain) { elements.strainPotency.innerHTML = ''; elements.strainPotency.style.display = 'none'; return; }
@@ -194,6 +220,7 @@
     }
 
     function updateEdibleInfo() {
+        updateCustomFeedback('edible', elements.edibleSelect, elements.customEdibleWrapper);
         if (!elements.edibleInfo) return;
         const edible = getCurrentEdible();
         if (!edible) { elements.edibleInfo.innerHTML = ''; elements.edibleInfo.style.display = 'none'; return; }
@@ -242,18 +269,25 @@
             <div class="adc-description">${level.description}</div>
             ${breakdownHtml}
             <div class="adc-card-footer">
-                <button type="button" class="adc-share-btn" data-share="${shareData}">📤&nbsp; Share</button>
+                ${shareData
+                    ? `<button type="button" class="adc-share-btn" data-share="${shareData}">📤&nbsp; Share</button>`
+                    : '<span>Sharing unavailable for this product. Only supported saved products and presets can be shared.</span>'}
             </div>
         </div>`;
     }
     function createShareData(type, productName, level, doseMin, doseMax, mcgMin, mcgMax, breakdown, productId, productData) {
-        const isCustom = productId.startsWith('user-') || productId.startsWith('scan-') || productId.startsWith('shared-');
+        // An inline draft is local to this browser. Do not expose new fields
+        // or issue a link that would use the recipient's unrelated draft.
+        if (productId === 'custom') return null;
+        const isCustom = isLocalProductId(productId);
+        const snapshot = isCustom ? sharedSnapshot(type, productData) : null;
+        if (isCustom && !snapshot) return null;
         const data = {
             type, product: String(productName), level: level.name,
             dose: `${doseMin} to ${doseMax}`, mcg: `${formatNumber(mcgMin)} to ${formatNumber(mcgMax)} mcg`,
             breakdown: breakdown.map(b => ({ name: b.name, amount: `${formatNumber(b.min)} to ${formatNumber(b.max)} mcg` })),
             [type === 'mushroom' ? 'strainId' : 'edibleId']: productId,
-            [type === 'mushroom' ? 'strainData' : 'edibleData']: isCustom ? productData : null
+            [type === 'mushroom' ? 'strainData' : 'edibleData']: snapshot
         };
         return btoa(encodeURIComponent(JSON.stringify(data)));
     }
@@ -344,7 +378,7 @@
         el.style.display = adj.length > 0 ? '' : 'none';
     }
 
-    function updateMushroomResults() {
+    function updateMushroomResults(weightLbs = state.weightLbs) {
         if (!elements.mushroomResults) return;
         const strain = getCurrentStrain();
         const section = elements.mushroomResults.closest('.adc-results-section');
@@ -359,8 +393,8 @@
         const sensMult = state.sensitivity / 100;
         const totalMult = tolMult * sensMult;
         const html = EXPERIENCE_LEVELS.map(level => {
-            const mcgMin = level.mcgPerLbMin * state.weightLbs * totalMult;
-            const mcgMax = level.mcgPerLbMax * state.weightLbs * totalMult;
+            const mcgMin = level.mcgPerLbMin * weightLbs * totalMult;
+            const mcgMax = level.mcgPerLbMax * weightLbs * totalMult;
             const gramsMin = calculateMushroomDose(mcgMin, strain);
             const gramsMax = calculateMushroomDose(mcgMax, strain);
             const breakdown = getCompoundBreakdown(strain, gramsMin, gramsMax);
@@ -373,7 +407,7 @@
         reapplyLevelCollapseState('mushroom');
     }
 
-    function updateEdibleResults() {
+    function updateEdibleResults(weightLbs = state.weightLbs) {
         if (!elements.edibleResults) return;
         const edible = getCurrentEdible();
         const section = elements.edibleResults.closest('.adc-results-section');
@@ -388,8 +422,8 @@
         const sensMult = state.sensitivity / 100;
         const totalMult = tolMult * sensMult;
         const html = EXPERIENCE_LEVELS.map(level => {
-            const mcgMin = level.mcgPerLbMin * state.weightLbs * totalMult;
-            const mcgMax = level.mcgPerLbMax * state.weightLbs * totalMult;
+            const mcgMin = level.mcgPerLbMin * weightLbs * totalMult;
+            const mcgMax = level.mcgPerLbMax * weightLbs * totalMult;
             const piecesMin = calculateEdibleDose(mcgMin, edible);
             const piecesMax = calculateEdibleDose(mcgMax, edible);
             const breakdown = getCompoundBreakdown(edible, piecesMin, piecesMax);
@@ -406,7 +440,14 @@
     function updateConverter() {
         if (!elements.converterStrain || !state.config.showQuickConverter) return;
         const strain = getCurrentStrain();
-        if (!strain) { if (elements.converterSection) elements.converterSection.style.display = 'none'; return; }
+        if (!strain) {
+            if (elements.converterSection) elements.converterSection.style.display = 'none';
+            elements.converterStrain.textContent = '';
+            if (elements.mcgInput) elements.mcgInput.value = '';
+            if (elements.gramsInput) elements.gramsInput.value = '';
+            if (elements.converterBreakdown) elements.converterBreakdown.textContent = '';
+            return;
+        }
         if (elements.converterSection) elements.converterSection.style.display = '';
         elements.converterStrain.textContent = `Using: ${strain.name} (${formatNumber(getTotalPsilocybin(strain))} mcg/g)`;
         
@@ -478,11 +519,11 @@
      * grids deliberately have no aria-live region: replacing all six cards
      * re-read the entire grid on every input change, flooding TTS users.
      */
-    function announceUpdate() {
+    function announceUpdate(weightLbs = state.weightLbs) {
         const statusEl = document.getElementById('adc-sr-status');
         if (!statusEl) return;
         const product = state.activeTab === 'mushrooms' ? getCurrentStrain() : getCurrentEdible();
         if (!product) { statusEl.textContent = ''; return; }
-        const lbs = Math.round(state.weightLbs);
+        const lbs = Math.round(weightLbs);
         statusEl.textContent = 'Doses updated for ' + product.name + ' at ' + lbs + ' pounds.';
     }

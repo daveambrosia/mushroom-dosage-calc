@@ -210,4 +210,23 @@ class Test_ADC_Importer_Parsing extends WP_UnitTestCase {
 		$this->assertSame( 5000, intval( $created['psilocybin'] ), '50,000 mcg package / 10 pieces must store 5000 mcg per piece' );
 		$this->assertSame( 10, intval( $created['pieces_per_package'] ) );
 	}
+
+	/**
+	 * IMP-003. Keep legacy micro symbols readable in existing import headers.
+	 */
+	public function test_microgram_header_aliases_remain_compatible() {
+		$csv = new ReflectionMethod( ADC_CSV_Importer::class, 'map_headers' );
+		foreach ( array( 'mcg/g', "\u{00B5}g/g", "\u{03BC}g/g" ) as $unit ) {
+			foreach ( array( 'psilocybin', 'psilocin' ) as $first ) {
+				$second  = 'psilocybin' === $first ? 'psilocin' : 'psilocybin';
+				$headers = array( 'name', "$first $unit", "$second $unit" );
+				$map     = $csv->invoke( null, $headers );
+				$this->assertSame( 1, $map[ $first ] ?? null, $headers[1] );
+				$this->assertSame( 2, $map[ $second ] ?? null, $headers[2] );
+				$sheet = ADC_Sheets_Importer::map_headers( $headers, 'strain' );
+				$this->assertSame( $headers[1], $sheet[ $first ] ?? null );
+				$this->assertSame( $headers[2], $sheet[ $second ] ?? null );
+			}
+		}
+	}
 }

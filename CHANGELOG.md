@@ -1,5 +1,42 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.26.2 — 2026-12-17
+
+### Calculator and maker
+- Show guidance for unknown short codes and hide previous results until
+  a valid selection. Skip submission and email for these redirects.
+- Keep partial sensitivity edits separate from committed values and validate
+  weight on blur and restore. Require valid active amounts and package counts
+  for custom results. Reject unsupported fractional QR values.
+- Disable sharing for unsupported drafts and preserve supported saved product
+  details in shared links. Keep maker payloads intact on plain permalinks.
+  Bind maker actions to the displayed QR record.
+- Keep the sole enabled picker visible, associate inline labels with inputs
+  and restore focus when closing the nested submission dialog.
+- Retain calculator storage opt-out across reset and handle malformed or
+  unavailable browser storage.
+- Guard duplicate calculator and maker renders, load fonts for the selected
+  template and reuse equivalent asset lookups. Include standalone maker
+  sources in debug builds of the release archive.
+
+### Catalog and administration
+- Limit approval and rejection to pending submissions and flag stale decisions.
+  Use the submission ID in the REST route even if other parameters disagree.
+  Commit each catalog insert and approval together, including in bulk actions.
+  Approval requires InnoDB for the queue and selected catalog.
+- Preserve per-piece values and package counts during approval. Block
+  ambiguous approvals. Validate Sheets replacements inside a transaction.
+  In Replace mode, omitted and blank compound amounts become zero.
+- Enforce the manual submission setting and separate manual and QR quotas.
+  Skip persistent caching for filtered lists. Return HTTP 400 for catalog
+  validation errors and preserve server errors for failed writes.
+- Verify upgrade steps before advancing the database version and refresh
+  site state on blog switches.
+- Preview JSON settings restores with separate sync approval. Add explicit
+  CSV restore by short code with visibility preservation.
+- Update developer guidance for local builds, shortcodes, WordPress hooks,
+  headers and combined potency filters in mcg/g and mcg/piece.
+
 ## 2.26.1 — 2026-07-19
 
 ### Changed

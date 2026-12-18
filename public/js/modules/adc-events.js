@@ -10,6 +10,7 @@
     // ============================================================================
     
     function handleTabChange(tab) {
+        if (tab === 'edibles' ? !elements.contentEdibles : !elements.contentMushrooms) return;
         if (elements.calculator) elements.calculator.classList.toggle('adc-tab-edibles', tab === 'edibles');
         state.activeTab = tab;
         const newHash = tab === 'edibles' ? '#edibles' : '#mushrooms';
@@ -27,62 +28,55 @@
         initCollapsible();
     }
 
-    function handleWeightChange(e) {
-        const value = parseFloat(e.target.value);
+    // A partial edit can itself be a valid number (e.g. 99 on the way to
+    // 999). Preview it without changing what a preference save would store.
+    const previewWeight = debounce(input => {
+        if (!weightEdited || document.activeElement !== input) return;
         const limits = WEIGHT_LIMITS[state.displayUnit];
-        
-        // Clear validation state on input
+        const value = input.valueAsNumber;
+        const valid = value >= limits.min && value <= limits.max;
+        const lbs = valid ? (state.displayUnit === 'lbs' ? value : kgToLbs(value)) : state.weightLbs;
+        if (state.activeTab === 'mushrooms') updateMushroomResults(lbs);
+        else updateEdibleResults(lbs);
+        announceUpdate(lbs);
+    }, 150);
+
+    let weightEdited = false;
+
+    function handleWeightChange(e) {
+        weightEdited = true;
+        const value = e.target.valueAsNumber;
+        const limits = WEIGHT_LIMITS[state.displayUnit];
         clearInputError(e.target);
-        
-        // Handle empty/invalid input
-        if (isNaN(value) || e.target.value.trim() === '') {
-            // Don't update state for empty input, let blur handle it
-            return;
-        }
-        
-        // Bug fix: Reject negative values with visual feedback
         if (value < 0) {
             showInputError(e.target, 'Weight cannot be negative');
             e.target.value = '';
-            return;
-        }
-        
-        // Show warning if outside limits (but still allow typing)
-        if (value < limits.min) {
+        } else if (value < limits.min) {
             showInputWarning(e.target, `Minimum: ${limits.min} ${state.displayUnit}`);
         } else if (value > limits.max) {
             showInputWarning(e.target, `Maximum: ${limits.max} ${state.displayUnit}`);
         }
-        
-        state.weightLbs = state.displayUnit === 'lbs' ? value : kgToLbs(value);
-        debouncedUpdateAll();
+        previewWeight(e.target);
     }
 
     function handleWeightBlur(e) {
-        const value = parseFloat(e.target.value);
+        // Simply tabbing through a rounded conversion must keep its precision.
+        if (!weightEdited) return;
+        weightEdited = false;
+        const value = e.target.valueAsNumber;
         const limits = WEIGHT_LIMITS[state.displayUnit];
-        
-        // Handle empty input - restore last valid value
-        if (isNaN(value) || e.target.value.trim() === '') {
-            updateWeightDisplay();
-            clearInputError(e.target);
+        clearInputError(e.target);
+        if (!Number.isFinite(value)) {
+            updateAll();
             return;
         }
-        
-        // Clamp and show message if needed
-        if (value < limits.min) {
-            state.weightLbs = state.displayUnit === 'lbs' ? limits.min : kgToLbs(limits.min);
-            showInputError(e.target, `Adjusted to minimum: ${limits.min} ${state.displayUnit}`);
+        const adjusted = clamp(value, limits.min, limits.max);
+        state.weightLbs = state.displayUnit === 'lbs' ? adjusted : kgToLbs(adjusted);
+        if (adjusted !== value) {
+            const bound = value < limits.min ? 'minimum' : 'maximum';
+            showInputError(e.target, `Adjusted to ${bound}: ${adjusted} ${state.displayUnit}`);
             setTimeout(() => clearInputError(e.target), 3000);
-        } else if (value > limits.max) {
-            state.weightLbs = state.displayUnit === 'lbs' ? limits.max : kgToLbs(limits.max);
-            showInputError(e.target, `Adjusted to maximum: ${limits.max} ${state.displayUnit}`);
-            setTimeout(() => clearInputError(e.target), 3000);
-        } else {
-            clearInputError(e.target);
         }
-        
-        updateWeightDisplay();
         savePreferences();
         updateAll();
     }
@@ -150,34 +144,35 @@
         savePreferences();
     }
 
-    function handleSensitivitySlider(e) {
-        state.sensitivity = parseInt(e.target.value);
-        if (elements.sensitivityInput) elements.sensitivityInput.value = state.sensitivity;
+    function handleSensitivityChange(e) {
+        const value = e.target.valueAsNumber;
+        const next = Number.isFinite(value) ? clamp(Math.trunc(value), 10, 300) : state.sensitivity;
+        e.target.value = next;
+        if (next === state.sensitivity) return;
+        state.sensitivity = next;
         updateAll();
-        // F-007: Update aria-valuetext for accessibility
-        updateSensitivityAria(state.sensitivity);
         refreshAdjustmentsSummary();
         savePreferences();
     }
 
-    function handleSensitivityInput(e) {
-        // Parse and validate input value
-        let v = parseInt(e.target.value);
-        if (isNaN(v)) v = 100;
-        
-        // Bug fix: Clamp to valid range (10-300)
-        v = clamp(v, 10, 300);
-        
-        // Update state
-        state.sensitivity = v;
-        
-        // Bug fix: Always sync slider and update input with clamped value
-        if (elements.sensitivitySlider) elements.sensitivitySlider.value = v;
-        e.target.value = v;
-        
-        updateAll();
-        updateSensitivityAria(v);
-        refreshAdjustmentsSummary();
+    function saveProductChoice(key) {
+        if (state.suspendedSelections?.[key] !== undefined) {
+            // A blank Custom draft or an invalid local record is not a recovery.
+            const product = key === 'strainId' ? getCurrentStrain() : getCurrentEdible();
+            if (!product) return;
+            delete state.suspendedSelections[key];
+            const notice = document.getElementById('adc-missing-product');
+            if (notice) {
+                notice.remove();
+                // Don't replay a conflicting scan or share on the next reload.
+                const keys = ['error', 'code', 'd', 'data', 'strain', 'share'];
+                const params = new URLSearchParams(window.location.search);
+                for (const alias of ['type', 't']) {
+                    if (params.get(alias) === 'edible') keys.push(alias);
+                }
+                clearScanFromUrl(keys, window.location.hash);
+            }
+        }
         savePreferences();
     }
 
@@ -196,7 +191,8 @@
         updateStrainPotency();
         updateMushroomResults();
         updateConverter();
-        savePreferences();
+        announceUpdate();
+        saveProductChoice('strainId');
     }
 
     function handleEdibleChange(e) {
@@ -213,7 +209,29 @@
         updateEdibleControls();
         updateEdibleInfo();
         updateEdibleResults();
-        savePreferences();
+        announceUpdate();
+        saveProductChoice('edibleId');
+    }
+
+    function readCustomNumber(input) {
+        // Browsers also expose an unfinished number (e.g. "-") as an empty
+        // string. Only a genuinely blank optional compound means zero.
+        return input.value === '' && !input.validity.badInput ? 0 : input.valueAsNumber;
+    }
+
+    function bindCustomInputs(wrapper, draft, storageKey) {
+        wrapper?.addEventListener('input', event => {
+            const input = event.target;
+            const field = input.dataset.field || input.dataset.compound;
+            if (!field) return;
+            // Retain the draft without substituting a different potency. The
+            // selection validator gates every use, including after reload.
+            draft[field] = readCustomNumber(input);
+            saveToStorage(storageKey, draft);
+            const key = wrapper === elements.customStrainWrapper ? 'strainId' : 'edibleId';
+            if (state.suspendedSelections?.[key] !== undefined) saveProductChoice(key);
+            updateAll();
+        });
     }
 
     function handleConverterMcg() {
@@ -296,15 +314,20 @@
         elements.weightInput?.addEventListener('blur', handleWeightBlur);
         elements.unitToggle?.forEach(btn => btn.addEventListener('click', handleUnitToggle));
         elements.toleranceSelect?.addEventListener('change', handleToleranceChange);
-        elements.sensitivitySlider?.addEventListener('input', handleSensitivitySlider);
-        elements.sensitivityInput?.addEventListener('input', handleSensitivityInput);
-        elements.sensitivityInput?.addEventListener('change', handleSensitivityInput);
-        elements.sensitivityInput?.addEventListener('blur', handleSensitivityInput);
+        // Sliders emit complete values. Leave the number field alone until
+        // commit so the first digit of 125 isn't rewritten as 10.
+        elements.sensitivitySlider?.addEventListener('input', handleSensitivityChange);
+        elements.sensitivityInput?.addEventListener('change', handleSensitivityChange);
+        elements.sensitivityInput?.addEventListener('blur', handleSensitivityChange);
         elements.strainSelect?.addEventListener('change', handleStrainChange);
         elements.edibleSelect?.addEventListener('change', handleEdibleChange);
         elements.mcgInput?.addEventListener('input', handleConverterMcg);
         elements.gramsInput?.addEventListener('input', handleConverterGrams);
         elements.storageConsent?.addEventListener('change', function() {
+            if (this.checked && !canUseStorageVersion()) {
+                state.storageConsent = this.checked = false;
+                return;
+            }
             state.storageConsent = this.checked;
             if (this.checked) {
                 // User wants to remember settings - remove DONTKEEP and save ALL current data
@@ -318,18 +341,8 @@
                 safeStorageSet(STORAGE_KEYS.dontkeep, 'true');
             }
         });
-        document.querySelectorAll('#adc-custom-strain-wrapper input').forEach(input => {
-            input.addEventListener('input', function() {
-                const key = this.dataset.compound;
-                if (key) { state.customStrain[key] = Math.max(0, parseInt(this.value) || 0); if (parseInt(this.value) < 0) this.value = 0; saveToStorage(STORAGE_KEYS.customStrain, state.customStrain); updateStrainPotency(); updateMushroomResults(); updateConverter(); }
-            });
-        });
-        document.querySelectorAll('#adc-custom-edible-wrapper input').forEach(input => {
-            input.addEventListener('input', function() {
-                const key = this.dataset.field || this.dataset.compound;
-                if (key) { state.customEdible[key] = Math.max(0, parseInt(this.value) || 0); if (parseInt(this.value) < 0) this.value = 0; saveToStorage(STORAGE_KEYS.customEdible, state.customEdible); updateEdibleInfo(); updateEdibleResults(); }
-            });
-        });
+        bindCustomInputs(elements.customStrainWrapper, state.customStrain, STORAGE_KEYS.customStrain);
+        bindCustomInputs(elements.customEdibleWrapper, state.customEdible, STORAGE_KEYS.customEdible);
         document.addEventListener('click', function(e) {
             if (e.target.classList.contains('adc-details-toggle')) {
                 const levelId = e.target.dataset.level;
@@ -351,20 +364,7 @@
                     const data = JSON.parse(decoded);
                     handleShareAction(data, shareDataRaw);
                 } catch (err) {
-                    console.error('Share data parse error:', err, shareDataRaw);
-                    // JS-004 fix: notify user rather than silently falling back.
                     adcError('Share data is invalid. Please refresh the page.');
-                    const baseUrl = window.location.origin + window.location.pathname;
-                    const shareUrl = baseUrl + '?share=' + encodeURIComponent(shareDataRaw);
-                    if (navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText(shareUrl).then(() => {
-                            adcSuccess('Link copied to clipboard!');
-                        }).catch(() => {
-                            adcPrompt('Copy this link:', { defaultValue: shareUrl, title: 'Share Link' });
-                        });
-                    } else {
-                        adcPrompt('Copy this link:', { defaultValue: shareUrl, title: 'Share Link' });
-                    }
                 }
             }
         });

@@ -77,12 +77,7 @@
     }
 
     function getSavedCollapseState() {
-        try {
-            const data = localStorage.getItem(COLLAPSE_STORAGE_KEY);
-            return data ? JSON.parse(data) : {};
-        } catch (e) {
-            return {};
-        }
+        return loadFromStorage(COLLAPSE_STORAGE_KEY);
     }
 
     function saveCollapseState() {
@@ -93,9 +88,7 @@
         sections.forEach(s => {
             obj[s.dataset.section] = s.classList.contains('adc-collapsed');
         });
-        try {
-            localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(obj));
-        } catch (e) { /* ignore */ }
+        saveToStorage(COLLAPSE_STORAGE_KEY, obj);
     }
 
     function collapseSection(section, btn, animate) {
@@ -264,7 +257,7 @@
             // The HTML ships with adc-collapsed on adjustments to prevent FOUC,
             // so we must explicitly expand when saved state says expanded.
             const saved = getSavedCollapseState();
-            if (saved[sectionName] === true || (saved[sectionName] === undefined && sectionName === 'adjustments')) {
+            if (saved[sectionName] === true || (saved[sectionName] !== false && sectionName === 'adjustments')) {
                 collapseSection(section, btn, false);
             } else if (saved[sectionName] === false && section.classList.contains('adc-collapsed')) {
                 expandSection(section, btn);

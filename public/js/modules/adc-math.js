@@ -22,7 +22,6 @@
             timer = setTimeout(() => fn.apply(this, args), ms);
         };
     }
-    const debouncedUpdateAll = debounce(() => updateAll(), 150);
     
     function formatGrams(g) {
         if (g < 0.01) return '< 0.01g';
@@ -94,11 +93,65 @@
     // CALCULATIONS
     // ============================================================================
     
+    // Inline inputs and the editor collect package totals. Saved products
+    // already contain rounded mcg per piece and must never be divided again.
+    function validateCustomProduct(data, unit) {
+        if (!data) return { product: null };
+        for (const key of COMPOUNDS) {
+            if (key in data && (!Number.isSafeInteger(data[key]) || data[key] < 0)) {
+                return { product: null, error: `Enter ${COMPOUND_NAMES[key]} in whole mcg, zero or more.` };
+            }
+        }
+        const pieces = data.piecesPerPackage;
+        if (unit !== 'gram' && (!Number.isSafeInteger(pieces) || pieces < 1)) {
+            return { product: null, error: 'Enter a positive whole number of pieces per package.' };
+        }
+        let product = data;
+        if (unit === 'package') {
+            product = { ...data };
+            for (const key of COMPOUNDS) product[key] = Math.round((data[key] || 0) / pieces);
+        }
+        const total = getTotalPsilocybin(product);
+        if (!Number.isSafeInteger(total)) {
+            return { product: null, error: 'The combined Psilocybin and Psilocin amount is too large.' };
+        }
+        if (total <= 0) {
+            return { product: null, error: unit === 'package' && getTotalPsilocybin(data) > 0
+                ? 'Psilocybin or Psilocin must round to at least 1 mcg per piece.'
+                : 'Enter a positive amount of Psilocybin or Psilocin.' };
+        }
+        return { product };
+    }
+
+    function getCustomSelection(type) {
+        const edible = type === 'edible';
+        const id = edible ? state.edibleId : state.strainId;
+        if (!id) return null;
+        if (id === 'custom') {
+            const draft = edible ? state.customEdible : state.customStrain;
+            return validateCustomProduct({ name: 'Custom', ...draft }, edible ? 'package' : 'gram');
+        }
+        if (id.startsWith('scan-')) {
+            const saved = edible ? state.scannedEdibles[id] : state.scannedStrains[id];
+            // Older scanners accepted missing active amounts and truncated decimals.
+            // Revalidate in memory, leaving the stored record available for removal.
+            const valid = saved && scanCompounds(saved, edible ? SCAN_EDIBLE_MAX : SCAN_STRAIN_MAX);
+            if (!valid || (edible && !scanQuantity(saved.piecesPerPackage, SCAN_PIECES_MAX))) {
+                return { product: null, error: 'This saved QR has invalid quantities. Rescan the original code or delete this entry.' };
+            }
+            return { product: saved };
+        }
+        if (id.startsWith('user-') || id.startsWith('shared-')) {
+            const saved = edible ? state.customEdibles[id] : state.customStrains[id];
+            return validateCustomProduct(saved, edible ? 'piece' : 'gram');
+        }
+        return null;
+    }
+
     function getCurrentStrain() {
         if (!state.strainId) return null;
-        if (state.strainId === 'custom') return { name: 'Custom', ...state.customStrain };
-        if (state.strainId.startsWith('user-') || state.strainId.startsWith('shared-')) return state.customStrains[state.strainId] || null;
-        if (state.strainId.startsWith('scan-')) return state.scannedStrains[state.strainId] || null;
+        const custom = getCustomSelection('strain');
+        if (custom) return custom.product;
         const strain = state.strains.find(s => s.shortCode === state.strainId);
         if (strain) {
             return {
@@ -117,9 +170,8 @@
 
     function getCurrentEdible() {
         if (!state.edibleId) return null;
-        if (state.edibleId === 'custom') { const p = state.customEdible.piecesPerPackage || 1; return { name: 'Custom', psilocybin: Math.round(state.customEdible.psilocybin / p), psilocin: Math.round(state.customEdible.psilocin / p), norpsilocin: Math.round(state.customEdible.norpsilocin / p), baeocystin: Math.round(state.customEdible.baeocystin / p), norbaeocystin: Math.round(state.customEdible.norbaeocystin / p), aeruginascin: Math.round(state.customEdible.aeruginascin / p), piecesPerPackage: p }; }
-        if (state.edibleId.startsWith('user-') || state.edibleId.startsWith('shared-')) return state.customEdibles[state.edibleId] || null;
-        if (state.edibleId.startsWith('scan-')) return state.scannedEdibles[state.edibleId] || null;
+        const custom = getCustomSelection('edible');
+        if (custom) return custom.product;
         const edible = state.edibles.find(e => e.shortCode === state.edibleId);
         if (edible) {
             return {

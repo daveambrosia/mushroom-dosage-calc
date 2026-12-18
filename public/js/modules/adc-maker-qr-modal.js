@@ -52,7 +52,7 @@
 			var el = document.getElementById(idMap[key]);
 			if (!el) { return; }
 			if (el.type === 'number') {
-				out[key] = el.value === '' ? 0 : Number(el.value);
+				out[key] = el.value === '' && !el.validity.badInput ? 0 : el.valueAsNumber;
 			} else {
 				out[key] = el.value.trim();
 			}
@@ -60,7 +60,10 @@
 		if (type === 'edible') {
 			// Modal collects total mcg per package per compound. Compact URL
 			// stores compounds as mcg/piece, plus total_mg (mg) for context.
-			var pieces = Number(out.pieces_per_package) || 1;
+			var pieces = out.pieces_per_package;
+			if (!Number.isInteger(pieces) || pieces < 1 || EDIBLE_COMPOUNDS.some(function (key) {
+				return !Number.isSafeInteger(out[key]) || out[key] < 0;
+			})) { return null; }
 			out.total_mg = (Number(out.psilocybin) || 0) / 1000;
 			EDIBLE_COMPOUNDS.forEach(function (k) {
 				out[k] = Math.round((Number(out[k]) || 0) / pieces);
@@ -80,8 +83,13 @@
 		var closeBtn = panel.querySelector('[data-adc-modal-qr-close]');
 		var idMap    = type === 'edible' ? EDIBLE_FIELDS : STRAIN_FIELDS;
 
+		btn.closest('.adc-modal').addEventListener('input', function () { panel.hidden = true; });
 		btn.addEventListener('click', function () {
 			var fields = readFields(idMap, type);
+			if (!fields) {
+				window.alert('Enter whole, nonnegative microgram amounts and a positive whole number of pieces.');
+				return;
+			}
 			var v = MakerQR.validate(type, fields);
 			if (!v.valid) {
 				window.alert(Object.keys(v.errors).map(function (k) { return v.errors[k]; }).join('\n'));
@@ -98,6 +106,7 @@
 		if (dlBtn) {
 			dlBtn.addEventListener('click', function () {
 				var fields = readFields(idMap, type);
+				if (!fields) { return; }
 				var url    = urlInput.value;
 				MakerQR.renderQR(canvas, url, 1024).then(function () {
 					var slug = String(fields.name || 'qr').toLowerCase()

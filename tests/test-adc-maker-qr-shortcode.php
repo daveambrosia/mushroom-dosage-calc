@@ -22,6 +22,12 @@ class Test_ADC_Maker_QR_Shortcode extends WP_UnitTestCase {
 		require_once dirname( __DIR__ ) . '/includes/class-adc-maker-qr-shortcode.php';
 	}
 
+	/** Each assertion starts with a fresh page's script queue. */
+	public function set_up(): void {
+		parent::set_up();
+		wp_deregister_script( 'adc-maker-qr-page' );
+	}
+
 	/**
 	 * The canonical [dosage_calculator_qr_maker] shortcode registers.
 	 *
@@ -40,8 +46,11 @@ class Test_ADC_Maker_QR_Shortcode extends WP_UnitTestCase {
 	public function test_legacy_alias_still_registered() {
 		ADC_Maker_QR_Shortcode::register();
 		$this->assertTrue( shortcode_exists( 'adc_maker_qr' ) );
+		$canonical = do_shortcode( '[dosage_calculator_qr_maker]' );
+		// Compare separate pages. Rendering both together now diagnoses a duplicate.
+		wp_deregister_script( 'adc-maker-qr-page' );
 		$this->assertSame(
-			do_shortcode( '[dosage_calculator_qr_maker]' ),
+			$canonical,
 			do_shortcode( '[adc_maker_qr]' ),
 			'The legacy alias must render identically to the canonical tag.'
 		);

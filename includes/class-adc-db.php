@@ -35,13 +35,14 @@ class ADC_DB {
 	private static $settings_cache = null;
 
 	/**
-	 * Initialize the table prefix from wpdb.
+	 * Refresh request-local state on startup, blog switches and restores.
 	 *
 	 * @return void
 	 */
 	public static function init() {
 		global $wpdb;
 		self::$prefix = $wpdb->prefix . 'adc_';
+		self::invalidate_cache();
 	}
 
 	/**
@@ -127,9 +128,7 @@ class ADC_DB {
 	 * @return bool True if updated, false on failure.
 	 */
 	public static function update_settings( $settings ) {
-		$current              = self::get_settings();
-		$merged               = array_merge( $current, $settings );
-		self::$settings_cache = $merged;
+		$merged = array_merge( self::get_settings(), $settings );
 		// autoload=true: adc_settings is read on every calculator page load, saving one DB query (BUG-013).
 		return update_option( 'adc_settings', $merged, true );
 	}

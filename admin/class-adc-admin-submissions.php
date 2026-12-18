@@ -46,6 +46,41 @@ class ADC_Admin_Submissions {
 	}
 
 	/**
+	 * Prepare one set of values for the table, mobile card and details modal.
+	 *
+	 * @param array $sub Stored submission.
+	 * @return array Submission with display values or a reason to withhold approval.
+	 */
+	private static function prepare_review( $sub ) {
+		// Database JSON has already been unslashed. Keep escaped product names intact.
+		$raw                 = json_decode( $sub['data'], true );
+		$data                = ADC_Submissions::normalize_manual_data( $sub['type'], $raw );
+		$sub['measurements'] = array();
+		$sub['review_error'] = '';
+		if ( is_wp_error( $data ) ) {
+			$sub['data']         = is_array( $raw ) ? $raw : array();
+			$sub['review_error'] = $data->get_error_message();
+			return $sub;
+		}
+
+		$sub['data'] = $data;
+		$edible      = 'edible' === $sub['type'];
+		if ( $edible ) {
+			$sub['measurements']['Pieces per package'] = number_format( $data['pieces_per_package'] );
+		}
+		foreach ( ADC_Constants::COMPOUND_LABELS as $key => $label ) {
+			if ( empty( $data[ $key ] ) ) {
+				continue;
+			}
+			$amount                        = number_format( $data[ $key ] );
+			$sub['measurements'][ $label ] = $edible
+				? sprintf( '%s mcg/piece (%s mcg/pkg calculated)', $amount, number_format( $data[ $key ] * $data['pieces_per_package'] ) )
+				: $amount . ' mcg/g';
+		}
+		return $sub;
+	}
+
+	/**
 	 * Submissions page with bulk actions and blacklist
 	 */
 	public function render_submissions() {
@@ -68,21 +103,23 @@ class ADC_Admin_Submissions {
 			$ids    = isset( $_POST['submission_ids'] ) ? array_map( 'intval', wp_unslash( $_POST['submission_ids'] ) ) : array();
 
 			if ( ! empty( $ids ) && ! empty( $action ) ) {
-				if ( 'approve' === $action ) {
-					$result = ADC_Submissions::bulk_approve( $ids );
-					echo '<div class="notice notice-success"><p>Approved ' . esc_html( $result['success'] ) . ' submissions. ' . ( $result['failed'] > 0 ? esc_html( $result['failed'] ) . ' failed.' : '' ) . '</p></div>';
-				} elseif ( 'reject' === $action ) {
-					$result = ADC_Submissions::bulk_reject( $ids );
-					echo '<div class="notice notice-success"><p>Rejected ' . esc_html( $result['success'] ) . ' submissions.</p></div>';
+				if ( 'approve' === $action || 'reject' === $action ) {
+					$result  = 'approve' === $action ? ADC_Submissions::bulk_approve( $ids ) : ADC_Submissions::bulk_reject( $ids );
+					$verb    = 'approve' === $action ? 'Approved' : 'Rejected';
+					$message = sprintf( '%s %d %s.', $verb, $result['success'], 1 === $result['success'] ? 'submission' : 'submissions' );
+					$notice  = 'notice-success';
+					if ( $result['failed'] ) {
+						$notice   = $result['success'] ? 'notice-warning' : 'notice-error';
+						$message .= sprintf( ' %d failed. Check the review queue and catalog before retrying.', $result['failed'] );
+					}
+					echo '<div class="notice ' . esc_attr( $notice ) . '"><p>' . esc_html( $message ) . '</p></div>';
 				} elseif ( 'delete' === $action ) {
 					$result = ADC_Submissions::bulk_delete( $ids );
 					echo '<div class="notice notice-success"><p>Deleted ' . esc_html( $result['success'] ) . ' submissions.</p></div>';
 				}
 			}
-		}
-
-		// Handle single actions.
-		if ( isset( $_GET['action'], $_GET['id'], $_GET['_wpnonce'] ) ) {
+		} elseif ( isset( $_GET['action'], $_GET['id'], $_GET['_wpnonce'] ) ) {
+			// The bulk form posts to the current URL, which can still contain a previous action.
 			if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ), 'adc_submission_action' ) ) {
 				wp_die( 'Security check failed' );
 			}
@@ -98,16 +135,23 @@ class ADC_Admin_Submissions {
 					echo '<div class="notice notice-error"><p>' . esc_html( $result->get_error_message() ) . '</p></div>';
 				}
 			} elseif ( 'reject' === $action ) {
-				ADC_Submissions::reject( $id );
-				echo '<div class="notice notice-success"><p>Submission rejected.</p></div>';
+				$result = ADC_Submissions::reject( $id );
+				if ( true === $result ) {
+					echo '<div class="notice notice-success"><p>Submission rejected.</p></div>';
+				} else {
+					$message = is_wp_error( $result ) ? $result->get_error_message() : 'Could not reject the submission. Check the review queue before retrying.';
+					echo '<div class="notice notice-error"><p>' . esc_html( $message ) . '</p></div>';
+				}
 			} elseif ( 'delete' === $action ) {
 				ADC_Submissions::delete( $id );
 				echo '<div class="notice notice-success"><p>Submission deleted.</p></div>';
 			} elseif ( 'block' === $action ) {
 				$blocked = ADC_Submissions::block_submitter( $id, true, true, 'Blocked via submissions page' );
 				if ( ! empty( $blocked ) ) {
-					ADC_Submissions::reject( $id, 'Blocked submitter' );
-					echo '<div class="notice notice-success"><p>Submitter blocked (' . esc_html( implode( ', ', $blocked ) ) . ') and submission rejected.</p></div>';
+					$result = ADC_Submissions::reject( $id, 'Blocked submitter' );
+					$notice = true === $result ? 'notice-success' : 'notice-warning';
+					$detail = true === $result ? ' and submission rejected.' : '. The review status was unchanged. Check the review queue.';
+					echo '<div class="notice ' . esc_attr( $notice ) . '"><p>Submitter blocked (' . esc_html( implode( ', ', $blocked ) ) . ')' . esc_html( $detail ) . '</p></div>';
 				} else {
 					echo '<div class="notice notice-warning"><p>No IP or email to block.</p></div>';
 				}
@@ -138,6 +182,7 @@ class ADC_Admin_Submissions {
 		}
 
 		$submissions = ADC_Submissions::get_all( array( 'status' => 'all' === $status ? null : $status ) );
+		$submissions = array_map( array( self::class, 'prepare_review' ), $submissions );
 		$counts      = ADC_Submissions::count_by_status();
 		$blacklist   = ADC_Submissions::get_blacklist();
 
@@ -264,8 +309,7 @@ class ADC_Admin_Submissions {
 							<?php else : ?>
 								<?php
 								foreach ( $submissions as $sub ) :
-									$data = json_decode( wp_unslash( $sub['data'] ), true );
-									$name = $data['name'] ?? 'Unknown';
+									$name = is_string( $sub['data']['name'] ?? null ) ? $sub['data']['name'] : 'Unknown';
 									?>
 									<tr>
 										<th scope="row" class="check-column adc-mobile-hide">
@@ -274,15 +318,12 @@ class ADC_Admin_Submissions {
 										<td data-label="Type"><span class="adc-mobile-label">Type: </span><span class="adc-badge adc-badge-<?php echo esc_attr( $sub['type'] ); ?>"><?php echo esc_html( ucfirst( $sub['type'] ) ); ?></span></td>
 										<td data-label="Name">
 											<strong><?php echo esc_html( $name ); ?></strong>
-											<?php if ( 'strain' === $sub['type'] && isset( $data['psilocybin'] ) ) : ?>
-												<br><small>Psilocybin: <?php echo esc_html( number_format( $data['psilocybin'] ) ); ?> mcg/g</small>
-												<?php if ( ! empty( $data['psilocin'] ) ) : ?>
-													<br><small>Psilocin: <?php echo esc_html( number_format( $data['psilocin'] ) ); ?> mcg/g</small>
-												<?php endif; ?>
-											<?php elseif ( 'edible' === $sub['type'] && isset( $data['psilocybin'] ) ) : ?>
-												<br><small><?php echo esc_html( number_format( $data['psilocybin'] ) ); ?> mcg/pkg</small>
-												<br><small><?php echo intval( $data['piecesPerPackage'] ?? $data['pieces_per_package'] ?? 1 ); ?> pieces/pkg</small>
+											<?php if ( $sub['review_error'] ) : ?>
+												<br><strong><?php echo esc_html( $sub['review_error'] ); ?></strong>
 											<?php endif; ?>
+											<?php foreach ( $sub['measurements'] as $label => $value ) : ?>
+												<br><small><?php echo esc_html( $label . ': ' . $value ); ?></small>
+											<?php endforeach; ?>
 										</td>
 										<td data-label="Submitter">
 											<span class="adc-mobile-label">From: </span>
@@ -306,12 +347,14 @@ class ADC_Admin_Submissions {
 											<?php endif; ?>
 										</td>
 										<td data-label="Actions" class="adc-actions-cell">
-											<button type="button" class="button button-small" onclick="adcShowDetailsModal(<?php echo htmlspecialchars( wp_json_encode( array_merge( $sub, array( 'data' => $data ) ) ), ENT_QUOTES, 'UTF-8' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>)">View</button>
-											<?php if ( 'pending' === $sub['status'] ) : ?>
+											<button type="button" class="button button-small" onclick="adcShowDetailsModal(<?php echo esc_attr( wp_json_encode( $sub, JSON_HEX_AMP ) ); ?>)">View</button>
+											<?php if ( 'pending' === $sub['status'] && ! $sub['review_error'] ) : ?>
 												<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=approve&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button button-small adc-btn-approve">Approve</a>
+											<?php endif; ?>
+											<?php if ( 'pending' === $sub['status'] ) : ?>
 												<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=reject&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button button-small adc-btn-reject">Reject</a>
 											<?php endif; ?>
-											<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=block&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button button-small adc-btn-warning" onclick="return adcConfirmSync(event,'Block this submitter (IP + email) and reject their submission?', { title: 'Block Submitter', confirmText: 'Block', danger: true });" title="Block IP &amp; Email">Block</a>
+											<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=block&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button button-small adc-btn-warning" onclick="return adcConfirmSync(event,'Block this submitter (IP + email)? This submission will also be rejected if it is still pending.', { title: 'Block Submitter', confirmText: 'Block', danger: true });" title="Block IP &amp; Email">Block</a>
 											<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=delete&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button button-small adc-btn-delete" onclick="return adcConfirmSync(event,'Delete this submission? This cannot be undone.', { title: 'Delete Submission', confirmText: 'Delete', danger: true });">Delete</a>
 										</td>
 									</tr>
@@ -327,8 +370,7 @@ class ADC_Admin_Submissions {
 						<?php else : ?>
 							<?php
 							foreach ( $submissions as $sub ) :
-								$data         = json_decode( wp_unslash( $sub['data'] ), true );
-								$name         = $data['name'] ?? 'Unknown';
+								$name         = is_string( $sub['data']['name'] ?? null ) ? $sub['data']['name'] : 'Unknown';
 								$status_class = 'pending' === $sub['status'] ? 'pending' : ( 'approved' === $sub['status'] ? 'approved' : 'rejected' );
 								?>
 								<div class="adc-submission-card adc-submission-<?php echo esc_attr( $status_class ); ?>">
@@ -338,27 +380,15 @@ class ADC_Admin_Submissions {
 									</div>
 									
 									<div class="adc-submission-details">
-										<?php if ( 'strain' === $sub['type'] && isset( $data['psilocybin'] ) ) : ?>
-											<div class="adc-detail-row">
-												<span class="adc-detail-label">Psilocybin:</span>
-												<span class="adc-detail-value"><?php echo esc_html( number_format( $data['psilocybin'] ) ); ?> mcg/g</span>
-											</div>
-											<?php if ( ! empty( $data['psilocin'] ) ) : ?>
-											<div class="adc-detail-row">
-												<span class="adc-detail-label">Psilocin:</span>
-												<span class="adc-detail-value"><?php echo esc_html( number_format( $data['psilocin'] ) ); ?> mcg/g</span>
-											</div>
-											<?php endif; ?>
-										<?php elseif ( 'edible' === $sub['type'] && isset( $data['psilocybin'] ) ) : ?>
-											<div class="adc-detail-row">
-												<span class="adc-detail-label">Psilocybin:</span>
-												<span class="adc-detail-value"><?php echo esc_html( number_format( $data['psilocybin'] ) ); ?> mcg/pkg</span>
-											</div>
-											<div class="adc-detail-row">
-												<span class="adc-detail-label">Pieces:</span>
-												<span class="adc-detail-value"><?php echo intval( $data['piecesPerPackage'] ?? $data['pieces_per_package'] ?? 1 ); ?> per pkg</span>
-											</div>
+										<?php if ( $sub['review_error'] ) : ?>
+											<strong><?php echo esc_html( $sub['review_error'] ); ?></strong>
 										<?php endif; ?>
+										<?php foreach ( $sub['measurements'] as $label => $value ) : ?>
+											<div class="adc-detail-row">
+												<span class="adc-detail-label"><?php echo esc_html( $label ); ?>:</span>
+												<span class="adc-detail-value"><?php echo esc_html( $value ); ?></span>
+											</div>
+										<?php endforeach; ?>
 										
 										<div class="adc-detail-row">
 											<span class="adc-detail-label">From:</span>
@@ -385,11 +415,13 @@ class ADC_Admin_Submissions {
 									</div>
 									
 									<div class="adc-submission-actions">
-										<button type="button" class="button" onclick="adcShowDetailsModal(<?php echo htmlspecialchars( wp_json_encode( array_merge( $sub, array( 'data' => $data ) ) ), ENT_QUOTES, 'UTF-8' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>)">View Details</button>
-										<?php if ( 'pending' === $sub['status'] ) : ?>
+										<button type="button" class="button" onclick="adcShowDetailsModal(<?php echo esc_attr( wp_json_encode( $sub, JSON_HEX_AMP ) ); ?>)">View Details</button>
+										<?php if ( 'pending' === $sub['status'] && ! $sub['review_error'] ) : ?>
 											<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=approve&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button adc-btn-approve">Approve</a>
+										<?php endif; ?>
+										<?php if ( 'pending' === $sub['status'] ) : ?>
 											<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=reject&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button adc-btn-reject">Reject</a>
-											<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=block&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button adc-btn-warning" onclick="return adcConfirmSync(event,'Block this submitter (IP + email)?', { title: 'Block Submitter', confirmText: 'Block', danger: true });">Block</a>
+											<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=block&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button adc-btn-warning" onclick="return adcConfirmSync(event,'Block this submitter (IP + email)? This submission will also be rejected if it is still pending.', { title: 'Block Submitter', confirmText: 'Block', danger: true });">Block</a>
 										<?php endif; ?>
 										<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=dosage-calculator-submissions&action=delete&id=' . $sub['id'] . '&status=' . $status ), 'adc_submission_action' ) ); ?>" class="button adc-btn-delete" onclick="return adcConfirmSync(event,'Delete this submission? This cannot be undone.', { title: 'Delete Submission', confirmText: 'Delete', danger: true });">Delete</a>
 									</div>

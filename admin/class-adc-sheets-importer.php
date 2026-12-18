@@ -42,8 +42,8 @@ class ADC_Sheets_Importer {
 		'name'               => array( 'name', 'strain', 'strain name', 'product', 'product name', 'title' ),
 		'batch_number'       => array( 'batch', 'batch number', 'batch_number', 'batch #', 'lot', 'lot number' ),
 		'category'           => array( 'category', 'cat', 'strain type', 'species' ),
-		'psilocybin'         => array( 'psilocybin', 'psilocybin %', 'psilocybin_mcg', 'psilocybin mcg/g', 'psilo' ),
-		'psilocin'           => array( 'psilocin', 'psilocin %', 'psilocin_mcg', 'psilocin mcg/g' ),
+		'psilocybin'         => array( 'psilocybin', 'psilocybin %', 'psilocybin_mcg', 'psilocybin mcg/g', "psilocybin \u{00B5}g/g", "psilocybin \u{03BC}g/g", 'psilo' ),
+		'psilocin'           => array( 'psilocin', 'psilocin %', 'psilocin_mcg', 'psilocin mcg/g', "psilocin \u{00B5}g/g", "psilocin \u{03BC}g/g" ),
 		'norpsilocin'        => array( 'norpsilocin', 'norpsilocin %', 'norpsilocin_mcg', 'norpsilo' ),
 		'baeocystin'         => array( 'baeocystin', 'baeocystin %', 'baeocystin_mcg', 'baeo' ),
 		'norbaeocystin'      => array( 'norbaeocystin', 'norbaeocystin %', 'norbaeocystin_mcg', 'norbaeo' ),
@@ -83,8 +83,11 @@ class ADC_Sheets_Importer {
 
 	/**
 	 * Get current settings.
+	 *
+	 * @param bool $use_fallbacks Use default URL and tab IDs for blank fields. Restores compare stored values.
+	 * @return array
 	 */
-	public static function get_settings() {
+	public static function get_settings( bool $use_fallbacks = true ) {
 		$saved    = get_option( self::OPT_SETTINGS, array() );
 		$defaults = self::get_defaults();
 
@@ -92,7 +95,7 @@ class ADC_Sheets_Importer {
 		// the default so that new installs and reset sites get the pre-configured URLs.
 		// Other fields (booleans, mode strings) are intentionally left as saved.
 		foreach ( array( 'strains_url', 'strains_gid', 'edibles_url', 'edibles_gid' ) as $key ) {
-			if ( isset( $saved[ $key ] ) && '' === $saved[ $key ] && '' !== $defaults[ $key ] ) {
+			if ( $use_fallbacks && isset( $saved[ $key ] ) && '' === $saved[ $key ] && '' !== $defaults[ $key ] ) {
 				unset( $saved[ $key ] );
 			}
 		}
@@ -101,15 +104,51 @@ class ADC_Sheets_Importer {
 	}
 
 	/**
-	 * Save settings and manage cron schedule.
+	 * Validate backup fields before applying any changes. Missing fields retain
+	 * their current values, including the original sheet IDs and sync mode.
 	 *
-	 * @param array $settings Settings to save.
+	 * @param array $input Sheets settings supplied in a backup.
+	 * @return array|WP_Error
 	 */
-	public static function save_settings( $settings ) {
-		$old = self::get_settings();
+	public static function prepare_restore( array $input ) {
+		$defaults = self::get_defaults();
+		foreach ( $input as $key => $value ) {
+			if ( ! isset( $defaults[ $key ] ) ) {
+				return new WP_Error( 'unknown_sync', 'The backup contains unsupported Google Sheets settings.' );
+			}
+			if ( is_bool( $defaults[ $key ] ) ) {
+				if ( ! in_array( $value, array( true, false, 0, 1 ), true ) ) {
+					return new WP_Error( 'invalid_sync', "Invalid value for $key." );
+				}
+				continue;
+			}
+			if ( ! is_string( $value ) ) {
+				return new WP_Error( 'invalid_sync', "Invalid value for $key." );
+			}
+			if ( '' !== $value && str_ends_with( $key, '_url' ) && is_wp_error( ADC_Google_Sheets::parse_url( $value ) ) ) {
+				return new WP_Error( 'invalid_sync', "Invalid spreadsheet URL or ID for $key." );
+			}
+			if ( '' !== $value && str_ends_with( $key, '_gid' ) && ! preg_match( '/^[0-9]+$/D', $value ) ) {
+				return new WP_Error( 'invalid_sync', "Invalid tab ID for $key." );
+			}
+		}
+		$clean = self::sanitize_settings( array_merge( self::get_settings( false ), $input ) );
+		foreach ( array( 'import_mode', 'sync_frequency' ) as $key ) {
+			if ( isset( $input[ $key ] ) && $input[ $key ] !== $clean[ $key ] ) {
+				return new WP_Error( 'invalid_sync', "Invalid value for $key." );
+			}
+		}
+		return $clean;
+	}
 
-		// Sanitize
-		$clean = array(
+	/**
+	 * Normalize both form and backup values before preview or save.
+	 *
+	 * @param array $settings Sheets settings.
+	 * @return array
+	 */
+	private static function sanitize_settings( $settings ) {
+		return array(
 			'strains_url'    => sanitize_text_field( $settings['strains_url'] ?? '' ),
 			'strains_gid'    => sanitize_text_field( $settings['strains_gid'] ?? '' ),
 			'edibles_url'    => sanitize_text_field( $settings['edibles_url'] ?? '' ),
@@ -121,41 +160,42 @@ class ADC_Sheets_Importer {
 								? $settings['sync_frequency'] : 'daily',
 			'notify_admin'   => ! empty( $settings['notify_admin'] ),
 		);
-
-		update_option( self::OPT_SETTINGS, $clean );
-
-		// Manage cron
-		self::manage_cron_schedule( $clean );
-
-		return $clean;
 	}
 
 	/**
-	 * Schedule or unschedule the cron event.
+	 * Get the recurrence that should be scheduled after saving these settings.
 	 *
-	 * @param array $settings Sync settings.
+	 * @param array $settings Sanitized sync settings.
+	 * @return string|false
 	 */
-	private static function manage_cron_schedule( $settings ) {
-		$next = wp_next_scheduled( self::CRON_HOOK );
+	public static function expected_schedule( array $settings ) {
+		return $settings['auto_sync'] && ( $settings['strains_url'] || $settings['edibles_url'] )
+			? $settings['sync_frequency'] : false;
+	}
 
-		if ( $settings['auto_sync'] && ( $settings['strains_url'] || $settings['edibles_url'] ) ) {
-			// Need cron running
-			$recurrence = $settings['sync_frequency'];
+	/**
+	 * Save settings and manage cron schedule.
+	 *
+	 * @param array $settings Settings to save.
+	 * @return array|WP_Error
+	 */
+	public static function save_settings( $settings ) {
+		$clean = self::sanitize_settings( $settings );
+		if ( ! update_option( self::OPT_SETTINGS, $clean ) && get_option( self::OPT_SETTINGS ) !== $clean ) {
+			return new WP_Error( 'save_sync', 'Could not save Google Sheets settings.' );
+		}
 
-			// If already scheduled with different frequency, reschedule
-			if ( $next ) {
-				$current_schedule = wp_get_schedule( self::CRON_HOOK );
-				if ( $current_schedule !== $recurrence ) {
-					wp_unschedule_event( $next, self::CRON_HOOK );
-					wp_schedule_event( time(), $recurrence, self::CRON_HOOK );
-				}
-			} else {
+		$recurrence = self::expected_schedule( $clean );
+		if ( wp_get_schedule( self::CRON_HOOK ) !== $recurrence ) {
+			wp_clear_scheduled_hook( self::CRON_HOOK );
+			if ( $recurrence ) {
 				wp_schedule_event( time(), $recurrence, self::CRON_HOOK );
 			}
-		} elseif ( $next ) {
-			// Disable cron
-			wp_unschedule_event( $next, self::CRON_HOOK );
+			if ( wp_get_schedule( self::CRON_HOOK ) !== $recurrence ) {
+				return new WP_Error( 'sync_schedule', 'Google Sheets settings saved, but the sync schedule could not be updated. Review the Google Sheets tab.' );
+			}
 		}
+		return $clean;
 	}
 
 	/**
@@ -236,37 +276,53 @@ class ADC_Sheets_Importer {
 			return $result;
 		}
 
-		// Map headers
+		// CSV parsing keys each row by header. Repeated quantities or two
+		// aliases for the same quantity can silently discard a different value.
+		if ( 'replace' === $mode ) {
+			$fields = ADC_Constants::COMPOUNDS;
+			if ( 'edible' === $type ) {
+				$fields[] = 'pieces_per_package';
+			}
+			foreach ( $fields as $field ) {
+				if ( count( array_intersect( $data['headers'], self::$header_mappings[ $field ] ) ) > 1 ) {
+					$result['errors'][] = "Use a single column for $field before replacing the catalog.";
+					return $result;
+				}
+			}
+		}
 		$column_map = self::map_headers( $data['headers'], $type );
 		if ( ! isset( $column_map['name'] ) ) {
 			$result['errors'][] = 'Could not find a "name" column in the sheet. At minimum, a name column is required.';
 			return $result;
 		}
 
-		// If replace mode, deactivate all existing
 		if ( 'replace' === $mode ) {
-			$result['deactivated'] = self::deactivate_all( $type );
-		}
-
-		// Process rows
-		foreach ( $data['rows'] as $idx => $row ) {
-			$row_result = self::process_row( $row, $column_map, $type, $mode );
-
-			if ( is_wp_error( $row_result ) ) {
-				$result['errors'][] = sprintf( 'Row %d: %s', $idx + 2, $row_result->get_error_message() );
-				continue;
+			$changes = self::replace_catalog( $type, $data['rows'], $column_map );
+			if ( is_wp_error( $changes ) ) {
+				$result['errors'][] = $changes->get_error_message();
+				return $result;
 			}
+			$result = array_merge( $result, $changes );
+		} else {
+			foreach ( $data['rows'] as $idx => $row ) {
+				$row_result = self::process_row( $row, $column_map, $type, $mode );
 
-			switch ( $row_result ) {
-				case 'imported':
-					++$result['imported'];
-					break;
-				case 'updated':
-					++$result['updated'];
-					break;
-				case 'skipped':
-					++$result['skipped'];
-					break;
+				if ( is_wp_error( $row_result ) ) {
+					$result['errors'][] = sprintf( 'Row %d: %s', $idx + 2, $row_result->get_error_message() );
+					continue;
+				}
+
+				switch ( $row_result ) {
+					case 'imported':
+						++$result['imported'];
+						break;
+					case 'updated':
+						++$result['updated'];
+						break;
+					case 'skipped':
+						++$result['skipped'];
+						break;
+				}
 			}
 		}
 
@@ -321,15 +377,15 @@ class ADC_Sheets_Importer {
 	}
 
 	/**
-	 * Process a single row.
+	 * Map one sheet row into the fields understood by the catalog models.
 	 *
 	 * @param array  $row        Row data keyed by sheet header.
 	 * @param array  $column_map DB column => sheet header mapping.
 	 * @param string $type       'strain' or 'edible'.
-	 * @param string $mode       Import mode.
-	 * @return string|WP_Error 'imported', 'updated', 'skipped', or WP_Error.
+	 * @param bool   $replace    Reject malformed cells before a full replacement.
+	 * @return array|WP_Error Mapped input or a validation error.
 	 */
-	private static function process_row( $row, $column_map, $type, $mode ) {
+	private static function map_row( $row, $column_map, $type, $replace = false ) {
 		// Build data array from mapped columns
 		$data = array();
 		foreach ( $column_map as $db_col => $header ) {
@@ -342,14 +398,31 @@ class ADC_Sheets_Importer {
 			return new WP_Error( 'missing_name', 'Name is empty' );
 		}
 
-		// Clean up numeric fields
-		$numeric_fields = array( 'psilocybin', 'psilocin', 'norpsilocin', 'baeocystin', 'norbaeocystin', 'aeruginascin' );
+		if ( $replace && 'edible' === $type && ! isset( $data['pieces_per_package'] ) ) {
+			return new WP_Error( 'missing_count', 'Replacement requires the number of pieces per package.' );
+		}
+
+		// A replacement supplies the whole compound profile. Fill absent columns
+		// before model defaults can reintroduce values from the previous product.
+		if ( $replace ) {
+			$data += array_fill_keys( ADC_Constants::COMPOUNDS, 0 );
+		}
+		$numeric_fields = ADC_Constants::COMPOUNDS;
 		if ( 'edible' === $type ) {
 			$numeric_fields = array_merge( $numeric_fields, array( 'pieces_per_package', 'total_mg' ) );
 		}
 		foreach ( $numeric_fields as $field ) {
 			if ( isset( $data[ $field ] ) ) {
 				$raw = trim( (string) $data[ $field ] );
+				if ( $replace ) {
+					// Do not coerce negative values, bad counts or spreadsheet errors to usable numbers.
+					if ( 'pieces_per_package' === $field && ( ! preg_match( '/^\d+$/', $raw ) || (int) $raw < 1 ) ) {
+						return new WP_Error( 'invalid_count', 'Pieces per package must be a positive whole number.' );
+					}
+					if ( '' !== $raw && ! preg_match( '/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)\s*%?$/', $raw ) ) {
+						return new WP_Error( 'invalid_number', "Invalid number in $field." );
+					}
+				}
 				// A column headed e.g. "psilocybin %" holds percentages even
 				// when individual cells omit the % sign.
 				$percent_header = isset( $column_map[ $field ] ) && false !== strpos( $column_map[ $field ], '%' );
@@ -365,6 +438,9 @@ class ADC_Sheets_Importer {
 					// through floatval so sub-integer values are not truncated
 					// to zero.
 					$val = floatval( preg_replace( '/[^0-9.]/', '', $raw ) );
+				}
+				if ( $replace && $val >= PHP_INT_MAX ) {
+					return new WP_Error( 'invalid_number', "Number out of range in $field." );
 				}
 				$data[ $field ] = max( 0, intval( round( $val ) ) );
 			}
@@ -405,8 +481,32 @@ class ADC_Sheets_Importer {
 		if ( isset( $data['is_active'] ) ) {
 			$val               = strtolower( trim( $data['is_active'] ) );
 			$data['is_active'] = in_array( $val, array( '1', 'yes', 'true', 'active', 'y' ), true ) ? 1 : 0;
+			if ( $replace && ! $data['is_active'] && ! in_array( $val, array( '0', 'no', 'false', 'inactive', 'n' ), true ) ) {
+				return new WP_Error( 'invalid_status', 'Unrecognized active status.' );
+			}
 		} else {
 			$data['is_active'] = 1;
+		}
+
+		if ( $replace && $data['is_active'] && empty( $data['psilocybin'] ) && empty( $data['psilocin'] ) ) {
+			return new WP_Error( 'missing_potency', 'An active product needs a positive psilocybin or psilocin amount after rounding.' );
+		}
+		return $data;
+	}
+
+	/**
+	 * Process a single row in add-new or update mode.
+	 *
+	 * @param array  $row        Row data keyed by sheet header.
+	 * @param array  $column_map DB column => sheet header mapping.
+	 * @param string $type       'strain' or 'edible'.
+	 * @param string $mode       Import mode.
+	 * @return string|WP_Error 'imported', 'updated', 'skipped', or WP_Error.
+	 */
+	private static function process_row( $row, $column_map, $type, $mode ) {
+		$data = self::map_row( $row, $column_map, $type );
+		if ( is_wp_error( $data ) ) {
+			return $data;
 		}
 
 		// Look up existing by short_code if provided
@@ -516,15 +616,206 @@ class ADC_Sheets_Importer {
 	}
 
 	/**
-	 * Deactivate all records of a type (for replace mode).
+	 * Replace one catalog, publishing counts only after a successful commit.
 	 *
-	 * @param string $type 'strain' or 'edible'.
-	 * @return int Number of rows deactivated.
+	 * @param string $type       'strain' or 'edible'.
+	 * @param array  $rows       Parsed rows.
+	 * @param array  $column_map DB column => sheet header mapping.
+	 * @return array|WP_Error Committed counts or the replacement error.
 	 */
-	private static function deactivate_all( $type ) {
+	private static function replace_catalog( $type, $rows, $column_map ) {
 		global $wpdb;
-		$table = ADC_DB::table( 'edible' === $type ? 'edibles' : 'strains' );
-		return $wpdb->query( "UPDATE $table SET is_active = 0" );
+		if ( ! in_array( $type, array( 'strain', 'edible' ), true ) ) {
+			return new WP_Error( 'invalid_type', 'Unknown catalog type.' );
+		}
+
+		// Reserve explicit codes before allocating any generated codes. A name alone
+		// cannot distinguish products when the sheet contains it more than once.
+		$codes = array();
+		$names = array();
+		foreach ( $rows as $idx => $row ) {
+			$data = self::map_row( $row, $column_map, $type, true );
+			if ( is_wp_error( $data ) ) {
+				return new WP_Error( 'invalid_row', sprintf( 'Row %d: %s', $idx + 2, $data->get_error_message() ) );
+			}
+			$name = strtolower( remove_accents( sanitize_text_field( $data['name'] ) ) );
+			$code = strtoupper( $data['short_code'] ?? '' );
+			if ( isset( $names[ $name ] ) && ( '' === $code || '' === $names[ $name ] ) ) {
+				return new WP_Error( 'duplicate_name', sprintf( 'Row %d: Repeated names require distinct short codes.', $idx + 2 ) );
+			}
+			if ( '' !== $code ) {
+				if ( '0' === $code || isset( $codes[ $code ] ) || ! preg_match( '/^[A-Z0-9-]{1,20}$/D', $code ) ) {
+					return new WP_Error( 'invalid_code', sprintf( 'Row %d: Invalid or duplicate short code.', $idx + 2 ) );
+				}
+				$codes[ $code ] = true;
+			}
+			$names[ $name ] = $code;
+			$rows[ $idx ]   = $data;
+		}
+		if ( ! in_array( 1, array_column( $rows, 'is_active' ), true ) ) {
+			return new WP_Error( 'no_active_rows', 'Replacement requires at least one active row.' );
+		}
+
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+			return new WP_Error( 'transaction_failed', 'Could not start a catalog replacement transaction.' );
+		}
+		try {
+			$changes = self::write_replacement( $type, $rows, $codes );
+			if ( ! is_wp_error( $changes ) ) {
+				if ( false !== $wpdb->query( 'COMMIT' ) ) {
+					return $changes;
+				}
+				$changes = new WP_Error( 'commit_failed', 'Could not commit the catalog replacement.' );
+			}
+		} catch ( Throwable $exception ) {
+			$changes = new WP_Error( 'replacement_failed', 'Unexpected error during catalog replacement.' );
+		}
+		if ( false === $wpdb->query( 'ROLLBACK' ) ) {
+			return new WP_Error( 'rollback_failed', 'Could not confirm the rollback. Verify the catalog before retrying.' );
+		}
+		return $changes;
+	}
+
+	/**
+	 * Resolve identities, validate the complete replacement and write inside the transaction.
+	 * Bypass per-row cache invalidation so only the committed catalog reaches readers.
+	 *
+	 * @param string $type  Catalog type.
+	 * @param array  $rows  Mapped inputs.
+	 * @param array  $codes Reserved short codes.
+	 * @return array|WP_Error Pending counts or an error requiring rollback.
+	 */
+	private static function write_replacement( $type, $rows, $codes ) {
+		global $wpdb;
+		$model = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
+		$table = ADC_DB::table( $type . 's' );
+
+		// A short code resolves across both catalogs. Lock them in the same
+		// order as CSV restore and reserve other products' codes before staging.
+		$current     = array();
+		$other_codes = array();
+		foreach ( array( 'strain', 'edible' ) as $catalog ) {
+			$locked  = ADC_DB::table( $catalog . 's' );
+			$columns = $catalog === $type ? '*' : 'short_code';
+			if ( false === $wpdb->query( "SELECT $columns FROM $locked FOR UPDATE" ) ) {
+				return new WP_Error( 'lock_failed', 'Could not lock the current catalog.' );
+			}
+			if ( $catalog === $type ) {
+				$current = $wpdb->last_result;
+			} else {
+				foreach ( $wpdb->last_result as $item ) {
+					$other_codes[ strtoupper( $item->short_code ) ] = true;
+				}
+			}
+			$engine = $wpdb->get_var(
+				$wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $locked )
+			);
+			if ( 'InnoDB' !== $engine ) {
+				return new WP_Error( 'unsupported_engine', 'Replacement requires both catalog tables to use InnoDB.' );
+			}
+		}
+		$codes += $other_codes;
+
+		$by_code = array();
+		$by_name = array();
+		$omitted = array();
+		foreach ( $current as $item ) {
+			$by_code[ strtoupper( $item->short_code ) ]                          = $item;
+			$by_name[ strtolower( remove_accents( $item->name ) ) ][ $item->id ] = $item;
+			if ( $item->is_active ) {
+				$omitted[ $item->id ] = $item->id;
+			}
+		}
+
+		$matched = array();
+		$staged  = array();
+		$counts  = array(
+			'imported'    => 0,
+			'updated'     => 0,
+			'deactivated' => 0,
+		);
+		foreach ( $rows as $idx => $data ) {
+			$name     = strtolower( remove_accents( sanitize_text_field( $data['name'] ) ) );
+			$code     = strtoupper( $data['short_code'] ?? '' );
+			$matches  = $by_name[ $name ] ?? array();
+			$existing = $by_code[ $code ] ?? null;
+			if ( '' === $code && 1 === count( $matches ) ) {
+				$existing = reset( $matches );
+			}
+			if ( $matches && ! isset( $matches[ $existing->id ?? 0 ] ) ) {
+				return new WP_Error( 'ambiguous_match', sprintf( 'Row %d: Ambiguous name or conflicting short code.', $idx + 2 ) );
+			}
+
+			$target_code = $existing ? strtoupper( $existing->short_code ) : $code;
+			if ( isset( $other_codes[ $target_code ] ) ) {
+				return new WP_Error( 'code_conflict', sprintf( 'Row %d: Short code belongs to another catalog.', $idx + 2 ) );
+			}
+			if ( $existing ) {
+				// A rename by code and a later lookup by the previous name may
+				// refer to the same product even if no sheet cells are duplicates.
+				if ( isset( $matched[ $existing->id ] ) ) {
+					return new WP_Error( 'duplicate_target', sprintf( 'Row %d: Another row already matches this product.', $idx + 2 ) );
+				}
+				$matched[ $existing->id ] = true;
+				unset( $data['short_code'], $omitted[ $existing->id ] );
+				if ( $existing->is_active && ! $data['is_active'] ) {
+					++$counts['deactivated'];
+				}
+			} elseif ( '' === $code ) {
+				// The database generator cannot see other rows staged in this same sheet.
+				$code   = ADC_DB::generate_short_code( $type, $data['name'] );
+				$prefix = substr( $code, 0, strrpos( $code, '-' ) + 1 );
+				$number = (int) substr( $code, strlen( $prefix ) );
+				while ( isset( $codes[ $code ] ) ) {
+					$code = $prefix . sprintf( '%03d', ++$number );
+				}
+				$codes[ $code ]     = true;
+				$data['short_code'] = $code;
+			}
+
+			$prepared = $model::prepare_for_save( $data, $existing ? (array) $existing : null );
+			if ( is_wp_error( $prepared ) ) {
+				return new WP_Error( 'invalid_row', sprintf( 'Row %d: %s', $idx + 2, $prepared->get_error_message() ) );
+			}
+			if ( $wpdb->last_error ) {
+				return new WP_Error( 'validation_failed', sprintf( 'Row %d: Could not verify the short code.', $idx + 2 ) );
+			}
+			// WordPress may disable strict SQL mode. Reject overflows before MySQL can
+			// silently clamp an unsigned INT, including the computed edible total.
+			foreach ( $prepared as $field => $value ) {
+				if ( is_int( $value ) && $value > 4294967295 ) {
+					return new WP_Error( 'invalid_number', sprintf( 'Row %d: Number out of range in %s.', $idx + 2, $field ) );
+				}
+			}
+			$staged[ $idx ] = array( $existing->id ?? null, $prepared );
+		}
+
+		foreach ( $staged as $idx => list( $id, $data ) ) {
+			if ( null === $id ) {
+				$ok = 1 === $wpdb->insert( $table, $data );
+				++$counts['imported'];
+			} else {
+				// An unchanged row is a successful update affecting zero rows.
+				$ok = false !== $wpdb->update( $table, $data, array( 'id' => $id ) );
+				++$counts['updated'];
+			}
+			if ( ! $ok ) {
+				return new WP_Error( 'write_failed', sprintf( 'Row %d: Could not save the product.', $idx + 2 ) );
+			}
+		}
+
+		if ( $omitted ) {
+			$placeholders = implode( ', ', array_fill( 0, count( $omitted ), '%d' ) );
+			$deactivated  = $wpdb->query(
+				// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- one %d placeholder per omitted ID above.
+				$wpdb->prepare( "UPDATE $table SET is_active = 0 WHERE id IN ($placeholders)", array_values( $omitted ) )
+			);
+			if ( count( $omitted ) !== $deactivated ) {
+				return new WP_Error( 'deactivate_failed', 'Could not deactivate all omitted products.' );
+			}
+			$counts['deactivated'] += $deactivated;
+		}
+		return $counts;
 	}
 
 	/**

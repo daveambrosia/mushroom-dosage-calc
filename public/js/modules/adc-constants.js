@@ -22,12 +22,7 @@
 		]
 	);
 
-	/**
-	 * LocalStorage keys
-	 */
-	/**
-	 * localStorage schema version. Bump to invalidate all stored data on structure changes.
-	 */
+	// Unknown localStorage versions are left untouched until explicit reset.
 	const STORAGE_VERSION     = '1';
 	const STORAGE_VERSION_KEY = 'adc-storage-version';
 

@@ -23,13 +23,26 @@ class ADC_JSON_Importer {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( 'Unauthorized' );
 		}
-		$result = null;
+		$result  = null;
+		$preview = null;
 
 		if ( isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'] && isset( $_POST['adc_json_import_nonce'] ) ) {
 			if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['adc_json_import_nonce'] ) ), 'adc_json_import' ) ) {
 				wp_die( 'Security check failed' );
 			}
-			$result = self::handle_upload();
+			if ( isset( $_POST['adc_restore_token'] ) ) {
+				$result = self::confirm_restore(
+					sanitize_text_field( wp_unslash( $_POST['adc_restore_token'] ) ),
+					'1' === sanitize_text_field( wp_unslash( $_POST['confirm_settings'] ?? '' ) ),
+					'1' === sanitize_text_field( wp_unslash( $_POST['confirm_sync'] ?? '' ) )
+				);
+			} else {
+				$result = self::handle_upload();
+				if ( is_array( $result ) && isset( $result['preview'] ) ) {
+					$preview = $result['preview'];
+					unset( $result['preview'] );
+				}
+			}
 		}
 
 		?>
@@ -71,8 +84,11 @@ class ADC_JSON_Importer {
 								?>
 								</li>
 							<?php endif; ?>
-							<?php if ( isset( $result['settings'] ) && $result['settings'] ) : ?>
-								<li>Settings: updated</li>
+							<?php if ( ! empty( $result['settings'] ) ) : ?>
+								<li>Calculator settings updated</li>
+							<?php endif; ?>
+							<?php if ( ! empty( $result['sync'] ) ) : ?>
+								<li>Google Sheets settings and schedule updated</li>
 							<?php endif; ?>
 						</ul>
 						
@@ -103,6 +119,11 @@ class ADC_JSON_Importer {
 				<?php endif; ?>
 			<?php endif; ?>
 			
+			<?php
+			if ( $preview ) {
+				self::render_preview( $preview );
+			}
+			?>
 			<div class="adc-card adc-card-narrow">
 				<form method="post" enctype="multipart/form-data">
 					<?php wp_nonce_field( 'adc_json_import', 'adc_json_import_nonce' ); ?>
@@ -120,8 +141,8 @@ class ADC_JSON_Importer {
 							<td>
 								<label><input type="checkbox" name="import_strains" value="1" checked> Import Strains</label><br>
 								<label><input type="checkbox" name="import_edibles" value="1" checked> Import Edibles</label><br>
-								<label><input type="checkbox" name="import_settings" value="1"> Import Settings (overwrites current)</label>
-								<p class="description">Select what to import from the JSON file.</p>
+								<label><input type="checkbox" name="import_settings" value="1"> Preview calculator and Google Sheets settings</label>
+								<p class="description">Selected strains and edibles import immediately. You can review and approve settings separately after upload.</p>
 							</td>
 						</tr>
 						<tr>
@@ -211,9 +232,15 @@ class ADC_JSON_Importer {
 		$duplicate_handling = isset( $_POST['duplicate_handling'] ) ? sanitize_text_field( wp_unslash( $_POST['duplicate_handling'] ) ) : 'skip';
 
 		// Detect format
-		$strains_data  = isset( $data['strains'] ) ? $data['strains'] : null;
-		$edibles_data  = isset( $data['edibles'] ) ? $data['edibles'] : null;
-		$settings_data = isset( $data['settings'] ) ? $data['settings'] : null;
+		$strains_data = isset( $data['strains'] ) ? $data['strains'] : null;
+		$edibles_data = isset( $data['edibles'] ) ? $data['edibles'] : null;
+		if ( isset( $_POST['import_settings'] ) ) {
+			$preview = self::prepare_preview( $data );
+			if ( is_wp_error( $preview ) ) {
+				return $preview;
+			}
+			$result['preview'] = $preview;
+		}
 
 		// Check if it's a direct array export
 		if ( ! $strains_data && ! $edibles_data && isset( $data[0] ) ) {
@@ -339,94 +366,208 @@ class ADC_JSON_Importer {
 			}
 		}
 
-		// Import settings
-		if ( isset( $_POST['import_settings'] ) && ! empty( $settings_data ) ) {
-			// phpcs:enable WordPress.Security.NonceVerification.Missing
-			// Extract and save Google Sheets settings separately
-			$gsheets_data = null;
-			if ( isset( $settings_data['gsheets'] ) && is_array( $settings_data['gsheets'] ) ) {
-				$gsheets_data = $settings_data['gsheets'];
-				unset( $settings_data['gsheets'] );
-			}
-
-			// Sanitize settings before saving
-			$sanitized_settings = self::sanitize_settings( $settings_data );
-			$settings_result    = update_option( 'adc_settings', $sanitized_settings );
-
-			// Restore Google Sheets settings
-			if ( $gsheets_data ) {
-				$sanitized_gsheets = array(
-					'strains_url'    => esc_url_raw( $gsheets_data['strains_url'] ?? '' ),
-					'strains_gid'    => sanitize_text_field( $gsheets_data['strains_gid'] ?? '' ),
-					'edibles_url'    => esc_url_raw( $gsheets_data['edibles_url'] ?? '' ),
-					'edibles_gid'    => sanitize_text_field( $gsheets_data['edibles_gid'] ?? '' ),
-					'import_mode'    => in_array( $gsheets_data['import_mode'] ?? '', array( 'update', 'replace' ), true ) ? $gsheets_data['import_mode'] : 'update',
-					'auto_sync'      => ! empty( $gsheets_data['auto_sync'] ),
-					'sync_frequency' => sanitize_key( $gsheets_data['sync_frequency'] ?? 'daily' ),
-					'notify_admin'   => ! empty( $gsheets_data['notify_admin'] ),
-				);
-				update_option( 'adc_gsheets_settings', $sanitized_gsheets );
-			}
-
-			$result['settings'] = true;
-		}
-
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
 		return $result;
 	}
 
 	/**
-	 * Sanitize settings data from JSON import.
+	 * Accept the existing flat settings export and wrapped backups with or
+	 * without an exporter version. Unknown formats must leave both options alone.
 	 *
-	 * @param array $data Raw settings data from JSON.
-	 * @return array Sanitized settings array.
+	 * @param array $data Decoded backup.
+	 * @return array|WP_Error
 	 */
-	private static function sanitize_settings( $data ) {
-		if ( ! is_array( $data ) ) {
-			return array();
+	private static function read_settings( array $data ) {
+		if ( array_key_exists( 'version', $data ) ) {
+			$version = $data['version'];
+			if ( ! is_string( $version ) || ! preg_match( '/^\d+\.\d+\.\d+$/D', $version ) ||
+				version_compare( $version, '2.0.0', '<' ) || version_compare( $version, ADC_VERSION, '>' ) ) {
+				return new WP_Error( 'backup_version', 'Unsupported backup version.' );
+			}
+			unset( $data['version'] );
+		}
+		if ( array_key_exists( 'settings', $data ) ) {
+			$allowed = array( 'settings', 'strains', 'edibles', 'exported_at' );
+			if ( array_diff( array_keys( $data ), $allowed ) || ! is_array( $data['settings'] ) ||
+				! is_array( $data['strains'] ?? array() ) || ! is_array( $data['edibles'] ?? array() ) ||
+				! is_string( $data['exported_at'] ?? '' ) ) {
+				return new WP_Error( 'backup_format', 'Unsupported settings backup format.' );
+			}
+			$data = $data['settings'];
 		}
 
-		$sanitized = array();
+		$sync = array();
+		if ( array_key_exists( 'gsheets', $data ) ) {
+			if ( ! is_array( $data['gsheets'] ) ) {
+				return new WP_Error( 'backup_sync', 'Invalid Google Sheets backup.' );
+			}
+			$sync = $data['gsheets'];
+			unset( $data['gsheets'] );
+		}
+		// Export writes an empty array if Sheets has never been configured.
+		if ( ! $data && ! $sync ) {
+			return new WP_Error( 'empty_settings', 'The backup contains no settings.' );
+		}
 
-		// String keys with sanitize_key
-		$key_fields = array( 'template', 'default_tab', 'short_url_path' );
-		foreach ( $key_fields as $field ) {
-			if ( isset( $data[ $field ] ) ) {
-				$sanitized[ $field ] = sanitize_key( $data[ $field ] );
+		$settings = ADC_Admin_Settings::sanitize_settings( $data, true );
+		if ( is_wp_error( $settings ) ) {
+			return $settings;
+		}
+		if ( $sync ) {
+			$sync = ADC_Sheets_Importer::prepare_restore( $sync );
+			if ( is_wp_error( $sync ) ) {
+				return $sync;
 			}
 		}
-
-		// Boolean fields
-		$bool_fields = array(
-			'show_edibles',
-			'show_mushrooms',
-			'show_quick_converter',
-			'show_compound_breakdown',
-			'show_safety_warning',
-			'allow_custom',
-			'allow_submit',
-			'auto_submit_unknown_qr',
+		return array(
+			'settings' => $settings,
+			'sync'     => $sync,
 		);
-		foreach ( $bool_fields as $field ) {
-			if ( isset( $data[ $field ] ) ) {
-				$sanitized[ $field ] = (bool) $data[ $field ];
+	}
+
+	/**
+	 * Include the actual schedule so that stale or missing jobs can be repaired
+	 * with approval even when the backed-up option matches the stored option.
+	 *
+	 * @return array
+	 */
+	private static function current_settings(): array {
+		$sync                  = ADC_Sheets_Importer::get_settings( false );
+		$sync['cron_schedule'] = wp_get_schedule( ADC_Sheets_Importer::CRON_HOOK );
+		return array(
+			'settings' => ADC_DB::get_settings(),
+			'sync'     => $sync,
+		);
+	}
+
+	/**
+	 * Store only the validated changes, never the complete upload. One pending
+	 * preview per admin and site expires after ten minutes.
+	 *
+	 * @param array $data Decoded upload.
+	 * @return array|WP_Error
+	 */
+	private static function prepare_preview( array $data ) {
+		$proposed = self::read_settings( $data );
+		if ( is_wp_error( $proposed ) ) {
+			return $proposed;
+		}
+		if ( $proposed['sync'] ) {
+			$proposed['sync']['cron_schedule'] = ADC_Sheets_Importer::expected_schedule( $proposed['sync'] );
+		}
+
+		$current = self::current_settings();
+		$changes = array();
+		foreach ( $proposed as $group => $values ) {
+			foreach ( $values as $field => $value ) {
+				$old = $current[ $group ][ $field ] ?? null;
+				if ( $old !== $value ) {
+					$changes[ $group ][ $field ] = array( $old, $value );
+				}
 			}
 		}
-
-		// Text fields
-		if ( isset( $data['short_code_prefix'] ) ) {
-			$sanitized['short_code_prefix'] = strtoupper( sanitize_text_field( $data['short_code_prefix'] ) );
-		}
-		if ( isset( $data['disclaimer_text'] ) ) {
-			$sanitized['disclaimer_text'] = sanitize_textarea_field( $data['disclaimer_text'] );
-		}
-		if ( isset( $data['custom_css'] ) ) {
-			$sanitized['custom_css'] = wp_strip_all_tags( $data['custom_css'] );
-		}
-		if ( isset( $data['submission_notification_email'] ) ) {
-			$sanitized['submission_notification_email'] = sanitize_email( $data['submission_notification_email'] );
+		if ( ! $changes ) {
+			return array( 'changes' => array() );
 		}
 
-		return $sanitized;
+		$pending = array(
+			'token'    => wp_generate_password( 32, false ),
+			'before'   => hash( 'sha256', wp_json_encode( $current ) ),
+			'proposed' => array_intersect_key( $proposed, $changes ),
+		);
+		unset( $pending['proposed']['sync']['cron_schedule'] );
+		if ( ! set_transient( 'adc_restore_' . get_current_user_id(), $pending, 10 * MINUTE_IN_SECONDS ) ) {
+			return new WP_Error( 'preview_failed', 'Could not save the settings preview. Please try again.' );
+		}
+		return array(
+			'token'   => $pending['token'],
+			'changes' => $changes,
+		);
+	}
+
+	/**
+	 * Display exactly what would change, with an unchecked approval per section.
+	 *
+	 * @param array $preview Pending changes.
+	 */
+	private static function render_preview( array $preview ) {
+		if ( ! $preview['changes'] ) {
+			echo '<div class="notice notice-info"><p>The backed-up settings already match this site.</p></div>';
+			return;
+		}
+		?>
+		<div class="adc-card">
+			<h2>Review settings changes</h2>
+			<p>Only the sections you check will be saved. This preview expires in ten minutes.</p>
+			<form method="post">
+				<input type="hidden" name="adc_json_import_nonce" value="<?php echo esc_attr( wp_create_nonce( 'adc_json_import' ) ); ?>">
+				<input type="hidden" name="adc_restore_token" value="<?php echo esc_attr( $preview['token'] ); ?>">
+				<?php foreach ( $preview['changes'] as $group => $changes ) : ?>
+					<h3><?php echo 'sync' === $group ? 'Google Sheets' : 'Calculator'; ?></h3>
+					<table class="widefat striped">
+						<thead><tr><th>Setting</th><th>Current value</th><th>Backup value</th></tr></thead>
+						<tbody>
+						<?php foreach ( $changes as $field => $values ) : ?>
+							<tr>
+								<th scope="row"><?php echo esc_html( ucfirst( str_replace( '_', ' ', $field ) ) ); ?></th>
+								<?php foreach ( $values as $value ) : ?>
+									<td style="overflow-wrap:anywhere;white-space:pre-wrap"><?php echo esc_html( is_string( $value ) ? $value : wp_json_encode( $value ) ); ?></td>
+								<?php endforeach; ?>
+							</tr>
+						<?php endforeach; ?>
+						</tbody>
+					</table>
+					<?php if ( 'sync' === $group ) : ?>
+						<p>Blank sheet URLs and tab IDs use the plugin defaults when syncing.</p>
+						<p><label><input type="checkbox" name="confirm_sync" value="1"> Apply these Google Sheets settings and sync schedule</label></p>
+					<?php else : ?>
+						<p><label><input type="checkbox" name="confirm_settings" value="1"> Replace the calculator settings shown above</label></p>
+					<?php endif; ?>
+				<?php endforeach; ?>
+				<?php submit_button( 'Apply approved changes', 'primary', 'adc_apply_restore' ); ?>
+			</form>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Apply only approved sections of this admin's current preview.
+	 *
+	 * @param string $token    Random preview token.
+	 * @param bool   $settings Calculator approval.
+	 * @param bool   $sync     Sheets approval.
+	 * @return array|WP_Error
+	 */
+	private static function confirm_restore( string $token, bool $settings, bool $sync ) {
+		$key     = 'adc_restore_' . get_current_user_id();
+		$pending = get_transient( $key );
+		if ( ! $pending || ! hash_equals( $pending['token'], $token ) ||
+			! hash_equals( $pending['before'], hash( 'sha256', wp_json_encode( self::current_settings() ) ) ) ) {
+			return new WP_Error( 'stale_preview', 'The preview has expired or settings have changed. Upload the file again to review the changes.' );
+		}
+
+		$proposed = $pending['proposed'];
+		$settings = $settings && isset( $proposed['settings'] );
+		$sync     = $sync && isset( $proposed['sync'] );
+		if ( ! $settings && ! $sync ) {
+			return new WP_Error( 'missing_confirmation', 'No changes were approved. Settings are unchanged.' );
+		}
+
+		delete_transient( $key );
+		if ( $settings && ! ADC_Admin_Settings::save_settings( $proposed['settings'] ) ) {
+			return new WP_Error( 'save_settings', 'Could not save calculator settings. Google Sheets is unchanged.' );
+		}
+		if ( $sync ) {
+			$saved = ADC_Sheets_Importer::save_settings( $proposed['sync'] );
+			if ( is_wp_error( $saved ) ) {
+				$message = $settings ? 'Calculator settings saved. ' : '';
+				return new WP_Error( 'save_sync', $message . $saved->get_error_message() );
+			}
+		}
+		return array(
+			'settings' => $settings,
+			'sync'     => $sync,
+		);
 	}
 
 	/**

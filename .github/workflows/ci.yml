@@ -28,7 +28,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          tools: composer
+          tools: composer, wp-cli
           extensions: mysqli
           coverage: none
 
@@ -48,11 +48,48 @@ jobs:
         env:
           WP_TESTS_DIR: /tmp/wordpress-tests-lib
 
+      - name: Multisite site isolation
+        run: ./vendor/bin/phpunit --group ms-required
+        env:
+          WP_TESTS_DIR: /tmp/wordpress-tests-lib
+          WP_MULTISITE: "1"
+
       - name: PHPCS (zero findings expected)
         run: ./vendor/bin/phpcs
 
       - name: PHPStan
         run: ./vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Browser regressions on disposable WordPress
+        run: |
+          npm ci
+          site="$RUNNER_TEMP/adc-browser"
+          wp core download --path="$site"
+          wp --path="$site" config create --dbname=adc_browser --dbuser=root --dbpass=root --dbhost=127.0.0.1
+          wp --path="$site" config set DISABLE_WP_CRON true --raw
+          mkdir -p "$site/wp-content/mu-plugins"
+          cp tests/browser/offline.php "$site/wp-content/mu-plugins/"
+          wp --path="$site" db create
+          url=http://127.0.0.1:8080
+          wp --path="$site" core install --url="$url" --title=Tests --admin_user=runner --admin_password="$(openssl rand -hex 24)" --admin_email=test@example.org --skip-email
+          OUTPUT_DIR="$RUNNER_TEMP" bash build-zip.sh --no-stamp
+          unzip -q "$RUNNER_TEMP"/ambrosia-dosage-calculator-v*.zip -d "$site/wp-content/plugins"
+          bash tests/packaging/manifest.sh "$site/wp-content/plugins/ambrosia-dosage-calculator"
+          wp --path="$site" plugin activate ambrosia-dosage-calculator
+          id=$(wp --path="$site" eval-file "$PWD/tests/browser/setup.php")
+          maker=$(wp --path="$site" post list --post_type=page --name=maker --field=ID)
+          php -S 127.0.0.1:8080 -t "$site" > "$RUNNER_TEMP/adc-server.log" 2>&1 &
+          trap 'kill "$!"' EXIT
+          for debug in true false; do
+            wp --path="$site" config set WP_DEBUG "$debug" --raw
+            bash tests/packaging/smoke.sh "$url" "$id" "$maker" "$debug"
+          done
+          ADC_TEST_URL="$url/?page_id=$id" npm run test:browser
 
   js:
     name: JS tests + build drift

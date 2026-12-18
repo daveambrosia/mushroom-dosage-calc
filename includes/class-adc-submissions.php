@@ -193,7 +193,121 @@ class ADC_Submissions {
 	}
 
 	/**
-	 * Approve a submission and move to system
+	 * Check the unsigned integer storage contract before model sanitization.
+	 * Integer-valued JSON numbers and decimal strings with zero fractional
+	 * parts are equivalent. Never truncate a fraction or flip a negative.
+	 *
+	 * @param mixed $value Submitted number.
+	 * @return bool
+	 */
+	private static function is_whole_number( $value ) {
+		if ( is_string( $value ) && ! preg_match( '/^[0-9]+(?:\.0+)?$/D', trim( $value ) ) ) {
+			return false;
+		}
+		return is_numeric( $value ) && $value >= 0 && $value <= min( PHP_INT_MAX, 4294967295 )
+			&& floor( (float) $value ) === (float) $value;
+	}
+
+	/**
+	 * Validate incoming manual submissions and recheck queued data on read.
+	 *
+	 * Both producers already send whole mcg per piece for edibles. Only the
+	 * package count key differs. Neither total_mg nor a missing count tells
+	 * us how many pieces were in a package.
+	 *
+	 * @param string $type Product type.
+	 * @param mixed  $data Decoded product data.
+	 * @return array|WP_Error Normalized copy, leaving stored submissions intact.
+	 */
+	public static function normalize_manual_data( $type, $data ) {
+		$status = array( 'status' => 400 );
+		if ( ! is_array( $data ) || ! is_string( $data['name'] ?? null ) || '' === trim( $data['name'] ) ) {
+			return new WP_Error( 'validation_error', 'A product name is required.', $status );
+		}
+
+		$total = 0;
+		foreach ( ADC_Constants::COMPOUND_LABELS as $key => $label ) {
+			if ( ! array_key_exists( $key, $data ) ) {
+				continue;
+			}
+			if ( ! self::is_whole_number( $data[ $key ] ) ) {
+				return new WP_Error( 'validation_error', $label . ' must be a nonnegative whole number of mcg.', $status );
+			}
+			$data[ $key ] = (int) $data[ $key ];
+			$total       += $data[ $key ];
+		}
+		if ( empty( $data['psilocybin'] ) && empty( $data['psilocin'] ) ) {
+			return new WP_Error( 'validation_error', 'A positive psilocybin or psilocin value is required.', $status );
+		}
+		if ( 'edible' !== $type ) {
+			return $data;
+		}
+
+		$pieces = null;
+		foreach ( array( 'pieces_per_package', 'piecesPerPackage' ) as $key ) {
+			if ( ! array_key_exists( $key, $data ) ) {
+				continue;
+			}
+			if ( ! self::is_whole_number( $data[ $key ] ) || $data[ $key ] < 1 ) {
+				return new WP_Error( 'validation_error', 'Pieces per package must be a positive whole number.', $status );
+			}
+			if ( null !== $pieces && (int) $data[ $key ] !== $pieces ) {
+				return new WP_Error( 'validation_error', 'Conflicting piece counts. Verify the package size before approval.', $status );
+			}
+			$pieces = (int) $data[ $key ];
+		}
+		if ( null === $pieces ) {
+			return new WP_Error( 'validation_error', 'Pieces per package is required.', $status );
+		}
+		// The model stores the sum of all per-piece compounds in an unsigned INT.
+		if ( ! self::is_whole_number( $total ) ) {
+			return new WP_Error( 'validation_error', 'Combined compound values exceed the storage limit.', $status );
+		}
+		unset( $data['piecesPerPackage'] );
+		$data['pieces_per_package'] = $pieces;
+		return $data;
+	}
+
+	/**
+	 * Detect caller-owned work before START TRANSACTION can implicitly commit it.
+	 * MySQL has no portable @@in_transaction variable. SET TRANSACTION applies to
+	 * just the next transaction and fails with 1568 inside an explicit one.
+	 *
+	 * @return bool|WP_Error True for a caller transaction, false for standalone.
+	 */
+	private static function has_outer_transaction() {
+		global $wpdb;
+		$rows = $wpdb->get_results(
+			"SHOW SESSION VARIABLES WHERE Variable_name IN ('autocommit', 'transaction_read_only', 'tx_read_only')",
+			ARRAY_A
+		);
+		$mode = array_column( $rows, 'Value', 'Variable_name' );
+		if ( 'OFF' === ( $mode['autocommit'] ?? null ) ) {
+			return true;
+		}
+		// Do not override a read-only session. The variable name changed in MySQL 5.7.
+		if ( 'ON' !== ( $mode['autocommit'] ?? null ) || 'OFF' !== ( $mode['transaction_read_only'] ?? $mode['tx_read_only'] ?? null ) ) {
+			return new WP_Error( 'transaction_failed', 'Could not confirm writable transaction settings.' );
+		}
+
+		$suppressed = $wpdb->suppress_errors();
+		try {
+			if ( false !== $wpdb->query( 'SET TRANSACTION READ WRITE' ) ) {
+				return false;
+			}
+			$connection = $wpdb->dbh;
+			if ( $connection instanceof mysqli && 1568 === $connection->errno ) {
+				return true;
+			}
+			return new WP_Error( 'transaction_failed', 'Could not determine the current transaction state.' );
+		} finally {
+			$wpdb->suppress_errors( $suppressed );
+		}
+	}
+
+	/**
+	 * Approve a pending submission. If called inside another transaction, its
+	 * owner must clear the model cache after committing that transaction.
 	 *
 	 * @param int    $id          Submission ID.
 	 * @param string $admin_notes Optional. Admin notes for the review.
@@ -201,24 +315,73 @@ class ADC_Submissions {
 	 */
 	public static function approve( $id, $admin_notes = '' ) {
 		global $wpdb;
+		$connection = (int) $wpdb->get_var( 'SELECT CONNECTION_ID()' );
+		$nested     = self::has_outer_transaction();
+		if ( is_wp_error( $nested ) ) {
+			return $nested;
+		}
+		$point = wp_unique_id( 'adc_approval_' );
+		if ( ! $connection || false === $wpdb->query( $nested ? "SAVEPOINT $point" : 'START TRANSACTION' ) ) {
+			return new WP_Error( 'transaction_failed', 'Could not start the approval transaction.' );
+		}
+
+		try {
+			$result = self::write_approval( $id, $admin_notes, $connection );
+			if ( ! is_wp_error( $result ) && false === $wpdb->query( $nested ? "RELEASE SAVEPOINT $point" : 'COMMIT' ) ) {
+				$result = new WP_Error( 'commit_failed', 'Could not confirm approval. Verify the submission and catalog before retrying.' );
+			}
+		} catch ( Throwable $exception ) {
+			$result = new WP_Error( 'approval_failed', 'Unexpected error during approval.' );
+		}
+		if ( is_wp_error( $result ) ) {
+			if ( false === $wpdb->query( $nested ? "ROLLBACK TO SAVEPOINT $point" : 'ROLLBACK' ) ) {
+				return new WP_Error( 'rollback_failed', 'Could not confirm rollback. Verify the submission and catalog before retrying.' );
+			}
+			if ( $nested ) {
+				$wpdb->query( "RELEASE SAVEPOINT $point" );
+			}
+			return $result;
+		}
+
+		// wpdb can replay COMMIT on a fresh connection after losing the first.
+		if ( $connection !== (int) $wpdb->get_var( 'SELECT CONNECTION_ID()' ) ) {
+			return new WP_Error( 'commit_failed', 'Connection changed. Verify the submission and catalog before retrying.' );
+		}
+		if ( ! $nested ) {
+			$result['model']::clear_cache();
+		}
+		return $result['id'];
+	}
+
+	/**
+	 * Revalidate the locked row, then write both sides without publishing caches.
+	 *
+	 * @param int    $id          Submission ID.
+	 * @param string $admin_notes Review notes.
+	 * @param int    $connection  Connection owning the transaction.
+	 * @return array|WP_Error Product ID and model, or failure.
+	 */
+	private static function write_approval( $id, $admin_notes, $connection ) {
+		global $wpdb;
 		$table = ADC_DB::table( 'submissions' );
-
-		$submission = self::get( $id );
-		if ( ! $submission ) {
-			return new WP_Error( 'not_found', 'Submission not found' );
+		$count = $wpdb->query( $wpdb->prepare( "SELECT * FROM $table WHERE id = %d FOR UPDATE", $id ) );
+		if ( false === $count ) {
+			return new WP_Error( 'lock_failed', 'Could not lock the submission.' );
 		}
-
+		if ( ! $count ) {
+			return new WP_Error( 'not_found', 'Submission not found', array( 'status' => 404 ) );
+		}
+		$submission = (array) $wpdb->last_result[0];
 		if ( 'pending' !== $submission['status'] ) {
-			return new WP_Error( 'invalid_status', 'Submission is not pending' );
+			return new WP_Error( 'invalid_status', 'Submission is not pending', array( 'status' => 409 ) );
 		}
-
-		// Parse the data
-		$data = json_decode( $submission['data'], true );
-		if ( ! $data ) {
-			return new WP_Error( 'invalid_data', 'Could not parse submission data' );
+		if ( ! in_array( $submission['type'], array( 'strain', 'edible' ), true ) ) {
+			return new WP_Error( 'validation_error', 'Unknown submission type.', array( 'status' => 400 ) );
 		}
-
-		// Mark as community submission
+		$data = self::normalize_manual_data( $submission['type'], json_decode( $submission['data'], true ) );
+		if ( is_wp_error( $data ) ) {
+			return $data;
+		}
 		$data['category'] = 'community';
 		$data['notes']    = sprintf(
 			"User submitted by %s (%s)\n%s",
@@ -227,60 +390,102 @@ class ADC_Submissions {
 			$submission['submitter_notes'] ?: ''
 		);
 
-		// Create the strain or edible
-		if ( 'strain' === $submission['type'] ) {
-			$result = ADC_Strains::create( $data );
-		} else {
-			$result = ADC_Edibles::create( $data );
+		$model   = 'strain' === $submission['type'] ? ADC_Strains::class : ADC_Edibles::class;
+		$catalog = ADC_DB::table( $submission['type'] . 's' );
+		$fields  = $model::prepare_for_save( $data );
+		if ( is_wp_error( $fields ) ) {
+			return $fields;
 		}
 
-		if ( is_wp_error( $result ) ) {
-			return $result;
+		// The locking read and model's short-code check have opened both tables.
+		foreach ( array( $table, $catalog ) as $name ) {
+			$found = $wpdb->query(
+				$wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $name )
+			);
+			if ( 1 !== $found || 'InnoDB' !== ( $wpdb->last_result[0]->ENGINE ?? null ) ) {
+				return new WP_Error( 'unsupported_engine', 'Approval requires both the queue and the catalog to use InnoDB.' );
+			}
 		}
 
-		// Update submission status
-		$wpdb->update(
-			$table,
-			array(
-				'status'      => 'approved',
-				'admin_notes' => sanitize_textarea_field( $admin_notes ),
-				'reviewed_by' => get_current_user_id(),
-				'reviewed_at' => current_time( 'mysql' ),
-			),
-			array( 'id' => $id )
+		// Preserve wpdb::insert() and update() text checks in the guarded SQL.
+		$admin_notes = sanitize_textarea_field( $admin_notes );
+		if ( $admin_notes !== $wpdb->strip_invalid_text_for_column( $table, 'admin_notes', $admin_notes ) ) {
+			return new WP_Error( 'validation_error', 'Review notes do not fit the submission record.', array( 'status' => 400 ) );
+		}
+
+		// wpdb can retry a statement on a new connection outside our transaction.
+		// Guard both writes in SQL. Only the model supplies the column names.
+		$columns = implode( ', ', array_keys( $fields ) );
+		$select  = array();
+		$values  = array();
+		foreach ( $fields as $column => $value ) {
+			if ( is_string( $value ) && $value !== $wpdb->strip_invalid_text_for_column( $catalog, $column, $value ) ) {
+				return new WP_Error( 'validation_error', 'Product text does not fit the catalog record.', array( 'status' => 400 ) );
+			}
+			if ( null === $value ) {
+				$select[] = 'NULL';
+			} else {
+				$select[] = is_int( $value ) ? '%d' : '%s';
+				$values[] = $value;
+			}
+		}
+		$select   = implode( ', ', $select );
+		$values[] = $connection;
+		$insert   = $wpdb->prepare( "INSERT INTO $catalog ($columns) SELECT $select FROM DUAL WHERE CONNECTION_ID() = %d", $values );
+		if ( 1 !== $wpdb->query( $insert ) || ! $wpdb->insert_id ) {
+			return new WP_Error( 'db_error', 'Could not save the catalog product.' );
+		}
+		$product_id = (int) $wpdb->insert_id;
+		$reviewed   = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE $table SET status = 'approved', admin_notes = %s, reviewed_by = %d, reviewed_at = %s
+				 WHERE id = %d AND status = 'pending' AND CONNECTION_ID() = %d",
+				$admin_notes,
+				get_current_user_id(),
+				current_time( 'mysql' ),
+				$id,
+				$connection
+			)
 		);
-
-		return $result; // Returns the new strain/edible ID
+		if ( 1 !== $reviewed ) {
+			return new WP_Error( 'db_error', 'Could not record the approval.' );
+		}
+		return array(
+			'id'    => $product_id,
+			'model' => $model,
+		);
 	}
 
 	/**
-	 * Reject a submission
+	 * Reject only a pending submission, even if another reviewer just acted.
 	 *
 	 * @param int    $id          Submission ID.
 	 * @param string $admin_notes Optional. Admin notes for the rejection.
-	 * @return bool|WP_Error True on success, false on DB failure, WP_Error if submission not found.
+	 * @return bool|WP_Error True on success, false on DB failure, WP_Error if missing or already decided.
 	 */
 	public static function reject( $id, $admin_notes = '' ) {
 		global $wpdb;
-		$table = ADC_DB::table( 'submissions' );
-
-		$submission = self::get( $id );
-		if ( ! $submission ) {
-			return new WP_Error( 'not_found', 'Submission not found' );
-		}
-
 		$result = $wpdb->update(
-			$table,
+			ADC_DB::table( 'submissions' ),
 			array(
 				'status'      => 'rejected',
 				'admin_notes' => sanitize_textarea_field( $admin_notes ),
 				'reviewed_by' => get_current_user_id(),
 				'reviewed_at' => current_time( 'mysql' ),
 			),
-			array( 'id' => $id )
+			array(
+				'id'     => $id,
+				'status' => 'pending',
+			)
 		);
 
-		return false !== $result;
+		if ( 0 === $result ) {
+			if ( ! self::get( $id ) ) {
+				return new WP_Error( 'not_found', 'Submission not found', array( 'status' => 404 ) );
+			}
+			return new WP_Error( 'invalid_status', 'Submission is not pending', array( 'status' => 409 ) );
+		}
+		return 1 === $result;
 	}
 
 	/**
@@ -313,6 +518,11 @@ class ADC_Submissions {
 		foreach ( $ids as $id ) {
 			$result = self::approve( intval( $id ) );
 			if ( is_wp_error( $result ) ) {
+				if ( 'rollback_failed' === $result->get_error_code() ) {
+					// The connection may still hold uncommitted changes.
+					$results['failed'] = count( $ids ) - $results['success'];
+					break;
+				}
 				++$results['failed'];
 			} else {
 				++$results['success'];
@@ -336,7 +546,7 @@ class ADC_Submissions {
 
 		foreach ( $ids as $id ) {
 			$result = self::reject( intval( $id ) );
-			if ( $result ) {
+			if ( true === $result ) {
 				++$results['success'];
 			} else {
 				++$results['failed'];

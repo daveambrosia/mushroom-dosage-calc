@@ -9,7 +9,7 @@
 	// FOCUS TRAP UTILITY (F-002: Accessibility)
 	// ============================================================================
 
-	let previousFocusElement = null;
+	let submitModalCleanup = null;
 	let activeModalCleanup   = null;
 
 	// ============================================================================
@@ -22,6 +22,7 @@
 		displayUnit: 'lbs',
 		daysSinceLastDose: 28,
 		sensitivity: 100,
+		suspendedSelections: null,
 		strainId: '',
 		customStrain: createEmptyCompounds(),
 		edibleId: '',

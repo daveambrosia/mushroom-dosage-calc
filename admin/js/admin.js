@@ -546,19 +546,18 @@ function adcShowDetailsModal(sub) {
 	html += "<div class='adc-detail-section'>";
 	html += "<div class='adc-detail-section-header'>Sacrament Data</div>";
 	html += "<div class='adc-detail-section-body'>";
-	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Name:</span> " + escapeHtml( data.name || "-" ) + "</div>";
-	if (data.brand) {
+	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Name:</span> " + escapeHtml( typeof data.name === "string" ? data.name : "-" ) + "</div>";
+	if (typeof data.brand === "string" && data.brand) {
 		html += "<div class='adc-detail-row'><span class='adc-detail-label'>Brand:</span> " + escapeHtml( data.brand ) + "</div>";
 	}
-	if (data.piecesPerPackage || data.pieces_per_package) {
-		html += "<div class='adc-detail-row'><span class='adc-detail-label'>Pieces/Package:</span> " + escapeHtml( data.piecesPerPackage || data.pieces_per_package ) + "</div>";
+	if (sub.review_error) {
+		html += "<p><strong>" + escapeHtml( sub.review_error ) + "</strong></p>";
+		html += "<p>Submitted values</p><code>" + escapeHtml( JSON.stringify( data ) ) + "</code>";
 	}
-	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Psilocybin:</span> " + (data.psilocybin ? Number(data.psilocybin).toLocaleString() + " mcg" : "0 mcg") + "</div>";
-	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Psilocin:</span> " + (data.psilocin ? Number(data.psilocin).toLocaleString() + " mcg" : "0 mcg") + "</div>";
-	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Baeocystin:</span> " + (data.baeocystin ? Number(data.baeocystin).toLocaleString() + " mcg" : "0 mcg") + "</div>";
-	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Norbaeocystin:</span> " + (data.norbaeocystin ? Number(data.norbaeocystin).toLocaleString() + " mcg" : "0 mcg") + "</div>";
-	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Norpsilocin:</span> " + (data.norpsilocin ? Number(data.norpsilocin).toLocaleString() + " mcg" : "0 mcg") + "</div>";
-	html += "<div class='adc-detail-row'><span class='adc-detail-label'>Aeruginascin:</span> " + (data.aeruginascin ? Number(data.aeruginascin).toLocaleString() + " mcg" : "0 mcg") + "</div>";
+	// Use the same validated per-piece and package figures as the review list.
+	Object.keys( sub.measurements || {} ).forEach( function (label) {
+		html += "<div class='adc-detail-row'><span class='adc-detail-label'>" + escapeHtml( label ) + ":</span> " + escapeHtml( sub.measurements[label] ) + "</div>";
+	} );
 	html += "</div></div>";
 
 	// Section 2: Submitter Info

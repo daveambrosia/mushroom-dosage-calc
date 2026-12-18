@@ -54,6 +54,87 @@ class ADC_Admin_Settings {
 	}
 
 	/**
+	 * The form and backups use the same list of fields and sanitizers. An omitted
+	 * checkbox on the form is off. An omitted backup field must stay untouched.
+	 *
+	 * @param array $input   Unslashed settings.
+	 * @param bool  $backup  Validate a partial backup instead of a form submission.
+	 * @return array|WP_Error
+	 */
+	public static function sanitize_settings( array $input, bool $backup = false ) {
+		$fields = array(
+			'template'                      => 'key',
+			'default_tab'                   => 'key',
+			'show_edibles'                  => 'bool',
+			'show_mushrooms'                => 'bool',
+			'show_quick_converter'          => 'bool',
+			'show_compound_breakdown'       => 'bool',
+			'show_safety_warning'           => 'bool',
+			'allow_custom'                  => 'bool',
+			'allow_submit'                  => 'bool',
+			'short_url_path'                => 'key',
+			'short_code_prefix'             => 'prefix',
+			'disclaimer_text'               => 'html',
+			'custom_css'                    => 'css',
+			'auto_submit_unknown_qr'        => 'bool',
+			'submission_notification_email' => 'email',
+			'calculator_title'              => 'html',
+			'calculator_subtitle'           => 'html',
+			'safety_items'                  => 'html',
+		);
+		if ( $backup && array_diff_key( $input, $fields ) ) {
+			return new WP_Error( 'unknown_settings', 'The backup contains unsupported calculator settings.' );
+		}
+
+		$clean = array();
+		foreach ( $fields as $field => $type ) {
+			if ( $backup && ! array_key_exists( $field, $input ) ) {
+				continue;
+			}
+			if ( 'bool' === $type ) {
+				if ( $backup && ! in_array( $input[ $field ], array( true, false, 0, 1 ), true ) ) {
+					return new WP_Error( 'invalid_settings', "Invalid value for $field." );
+				}
+				$clean[ $field ] = $backup ? (bool) $input[ $field ] : isset( $input[ $field ] );
+				continue;
+			}
+
+			$value = $backup ? $input[ $field ] : ( $input[ $field ] ?? '' );
+			if ( ! is_string( $value ) || ( $backup && 'default_tab' === $field && ! in_array( $value, array( 'mushrooms', 'edibles' ), true ) ) ) {
+				return new WP_Error( 'invalid_settings', "Invalid value for $field." );
+			}
+			$clean[ $field ] = match ( $type ) {
+				'key'    => sanitize_key( $value ),
+				'prefix' => strtoupper( sanitize_text_field( $value ) ),
+				'email'  => sanitize_email( $value ),
+				'css'    => self::sanitize_css( $value ),
+				'html'   => wp_kses_post( $value ),
+			};
+		}
+		return $clean;
+	}
+
+	/**
+	 * Save sanitized changes and refresh QR redirects when the path changes.
+	 *
+	 * @param array $settings Sanitized fields.
+	 * @return bool Whether all requested values are saved.
+	 */
+	public static function save_settings( array $settings ): bool {
+		$old_path = ADC_DB::get_setting( 'short_url_path', 'c' );
+		$current  = ADC_DB::get_settings();
+		if ( array_merge( $current, $settings ) !== $current && ! ADC_DB::update_settings( $settings ) ) {
+			return false;
+		}
+		if ( isset( $settings['short_url_path'] ) && $settings['short_url_path'] !== $old_path ) {
+			// This request already registered the old path. Flush on the next
+			// init, after registration uses the freshly saved path.
+			update_option( 'adc_flush_rewrite_needed', 1 );
+		}
+		return true;
+	}
+
+	/**
 	 * Settings page
 	 */
 	public function render_settings() {
@@ -122,45 +203,13 @@ class ADC_Admin_Settings {
 				wp_die( 'Security check failed' );
 			}
 
-			$settings = array(
-				'template'                      => isset( $_POST['template'] ) ? sanitize_key( wp_unslash( $_POST['template'] ) ) : '',
-				'default_tab'                   => isset( $_POST['default_tab'] ) ? sanitize_key( wp_unslash( $_POST['default_tab'] ) ) : '',
-				'show_edibles'                  => isset( $_POST['show_edibles'] ),
-				'show_mushrooms'                => isset( $_POST['show_mushrooms'] ),
-				'show_quick_converter'          => isset( $_POST['show_quick_converter'] ),
-				'show_compound_breakdown'       => isset( $_POST['show_compound_breakdown'] ),
-				'show_safety_warning'           => isset( $_POST['show_safety_warning'] ),
-				'allow_custom'                  => isset( $_POST['allow_custom'] ),
-				'allow_submit'                  => isset( $_POST['allow_submit'] ),
-				'short_url_path'                => isset( $_POST['short_url_path'] ) ? sanitize_key( wp_unslash( $_POST['short_url_path'] ) ) : '',
-				'short_code_prefix'             => isset( $_POST['short_code_prefix'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_POST['short_code_prefix'] ) ) ) : '',
-				'disclaimer_text'               => isset( $_POST['disclaimer_text'] ) ? wp_kses_post( wp_unslash( $_POST['disclaimer_text'] ) ) : '',
-				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- CSS sanitized via sanitize_css() method below.
-				'custom_css'                    => isset( $_POST['custom_css'] ) ? $this->sanitize_css( wp_unslash( $_POST['custom_css'] ) ) : '',
-				'auto_submit_unknown_qr'        => isset( $_POST['auto_submit_unknown_qr'] ),
-				'submission_notification_email' => isset( $_POST['submission_notification_email'] ) ? sanitize_email( wp_unslash( $_POST['submission_notification_email'] ) ) : '',
-				'calculator_title'              => isset( $_POST['calculator_title'] ) ? wp_kses_post( wp_unslash( $_POST['calculator_title'] ) ) : '',
-				'calculator_subtitle'           => isset( $_POST['calculator_subtitle'] ) ? wp_kses_post( wp_unslash( $_POST['calculator_subtitle'] ) ) : '',
-				'safety_items'                  => isset( $_POST['safety_items'] ) ? wp_kses_post( wp_unslash( $_POST['safety_items'] ) ) : '',
-			);
-
-			// Only flush rewrite rules if short URL path actually changed
-			$old_path = ADC_DB::get_setting( 'short_url_path', 'c' );
-
-			ADC_DB::update_settings( $settings );
-
-			if ( $settings['short_url_path'] !== $old_path ) {
-				// Defer the flush to the next request's `init`. Flushing here
-				// persists the OLD rules: this request's `init` already
-				// registered the rewrite with the previous path, so an
-				// immediate flush made every QR code printed with the new
-				// path 404 while the old path kept working. On the next load,
-				// `init` registers the rule from the freshly saved setting
-				// and the deferred flush persists the correct set.
-				update_option( 'adc_flush_rewrite_needed', 1 );
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Each allowed field is sanitized by sanitize_settings().
+			$settings = self::sanitize_settings( wp_unslash( $_POST ) );
+			if ( is_wp_error( $settings ) || ! self::save_settings( $settings ) ) {
+				echo '<div class="notice notice-error"><p>Could not save calculator settings.</p></div>';
+			} else {
+				echo '<div class="notice notice-success"><p>Settings saved!</p></div>';
 			}
-
-			echo '<div class="notice notice-success"><p>Settings saved!</p></div>';
 		}
 
 		$settings = ADC_DB::get_settings();
@@ -393,10 +442,10 @@ endforeach;
 							</td>
 						</tr>
 						<tr>
-							<th>Auto-Submit Unknown QR</th>
+							<th>Legacy QR Submissions</th>
 							<td>
-								<label><input type="checkbox" name="auto_submit_unknown_qr" <?php checked( $settings['auto_submit_unknown_qr'] ?? true ); ?>> Automatically submit unknown QR codes to review queue</label>
-								<p class="description">When someone scans a QR code not in your database, the data is saved for review.</p>
+								<label><input type="checkbox" name="auto_submit_unknown_qr" <?php checked( $settings['auto_submit_unknown_qr'] ?? true ); ?>> Automatically queue new products from legacy QR links for review</label>
+								<p class="description">The link must include a product name missing from the catalog and valid potency data. Short codes alone and compact QR links never create submissions.</p>
 							</td>
 						</tr>
 						<tr>
@@ -656,7 +705,7 @@ endforeach;
 	 * @param string $css Raw CSS input.
 	 * @return string Sanitized CSS.
 	 */
-	private function sanitize_css( $css ) {
+	private static function sanitize_css( $css ) {
 		// Strip all HTML tags first
 		$css = wp_strip_all_tags( $css );
 

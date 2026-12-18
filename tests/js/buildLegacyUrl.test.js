@@ -3,6 +3,34 @@ import path from 'node:path';
 
 const MakerQR = require(path.resolve(__dirname, '../../public/js/modules/adc-maker-qr.js'));
 
+// Clean paths alone missed WordPress plain permalinks, where a second
+// question mark folds the entire payload into page_id.
+describe('BUG-017 maker URL query and fragment handling', () => {
+	const fields = { name: 'Lot A&B +#?=%41', psilocybin: 5000, total_mg: 10, pieces: 2 };
+	const encoded = 'Lot%20A%26B%20%2B%23%3F%3D%2541';
+
+	it.each([
+		['/?page_id=4', '/?page_id=4&', ''],
+		['https://example.org/?page_id=4&ref=A%20B#tab', 'https://example.org/?page_id=4&ref=A%20B&', '#tab'],
+		['../calculator/#tab?ref=1', '../calculator/?', '#tab?ref=1'],
+		['/calculator/?', '/calculator/?', ''],
+		['/?page_id=4&#tab', '/?page_id=4&', '#tab'],
+	])('preserves %s and encodes product fields once', (base, prefix, hash) => {
+		expect.soft(MakerQR.buildCompactUrl('strain', fields, base)).toBe(
+			prefix + 'd=t_s~n_' + encoded + '~pb_5000' + hash
+		);
+		expect.soft(MakerQR.buildCompactUrl('edible', fields, base)).toBe(
+			prefix + 'd=t_e~n_' + encoded + '~tm_10~pp_2~pb_5000' + hash
+		);
+		expect.soft(MakerQR.buildLegacyUrl('strain', fields, base)).toBe(
+			prefix + 'data=name%3A' + encoded + '%2Cpsilocybin%3A5000' + hash
+		);
+		expect.soft(MakerQR.buildLegacyUrl('edible', fields, base)).toBe(
+			prefix + 'type=edible&pname=' + encoded.replaceAll('%20', '+') + '&total_mg=10&pieces=2' + hash
+		);
+	});
+});
+
 describe('buildLegacyUrl', () => {
 	const base = 'https://example.com/calculator/';
 

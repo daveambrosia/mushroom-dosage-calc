@@ -211,8 +211,12 @@ class ADC_Sheets_Admin_Page {
 						$settings[ $field ] = sanitize_text_field( wp_unslash( $_POST[ $field ] ) );
 					}
 				}
-				ADC_Sheets_Importer::save_settings( $settings );
-				echo '<div class="notice notice-success"><p>Settings saved.</p></div>';
+				$saved = ADC_Sheets_Importer::save_settings( $settings );
+				if ( is_wp_error( $saved ) ) {
+					echo '<div class="notice notice-error"><p>' . esc_html( $saved->get_error_message() ) . '</p></div>';
+				} else {
+					echo '<div class="notice notice-success"><p>Settings saved.</p></div>';
+				}
 			}
 		}
 
@@ -302,12 +306,14 @@ class ADC_Sheets_Admin_Page {
 								<select name="import_mode" id="import_mode">
 									<option value="add_new" <?php selected( $settings['import_mode'], 'add_new' ); ?>>Add new only (skip existing)</option>
 									<option value="update" <?php selected( $settings['import_mode'], 'update' ); ?>>Update existing (match by code/name)</option>
-									<option value="replace" <?php selected( $settings['import_mode'], 'replace' ); ?>>Replace all (deactivate existing, import fresh)</option>
+									<option value="replace" <?php selected( $settings['import_mode'], 'replace' ); ?>>Replace catalog (deactivate omitted products)</option>
 								</select>
 								<p class="description">
 									<strong>Add new:</strong> Only imports rows that don't match existing short codes or names.<br>
 									<strong>Update:</strong> Updates existing records if matched by short code or name, creates new ones otherwise.<br>
-									<strong>Replace:</strong> Deactivates all existing records, then imports everything as new. <span style="color:#d63638;">Use with caution!</span>
+									<strong>Replace</strong> updates matching products, adds new ones and deactivates omitted ones only if every row succeeds.
+									Both catalog tables must use InnoDB. Include at least one active row, a positive active amount for each active product and a piece count for each edible.
+									<strong>Replace sets omitted or blank compound amounts to zero.</strong> Use Update to retain values from omitted columns.
 								</p>
 							</td>
 						</tr>

@@ -2,36 +2,35 @@
 
 ## Setup
 
-### Prerequisites
-- PHP 8.0+
-- WordPress 6.0+
-- MySQL 8.0+ or MariaDB 10.5+
-- Node.js 18+ (for build tools)
-- Composer 2.x
+This guide covers plugin 2.26.2 and database schema 2.1.0.
 
-### Installation
+The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
+PHP 8.3 and Node.js 22 as in CI, with Composer 2 and npm. Run from the
+plugin directory.
+
 ```bash
-# Clone plugin
-cd wp-content/plugins
-git clone [repository] ambrosia-dosage-calculator
-
-# Install PHP dependencies (if any)
 composer install
-
-# Install JS dependencies (optional - build tools are global)
-npm install -g terser
+npm ci
+export PATH="$PWD/node_modules/.bin:$PATH"
+bash build-min.sh
 ```
 
-### Building Assets
-```bash
-# Build everything: concatenates public/js/modules/ into calculator.js
-# (public/js/build-js.sh, explicit dependency order), then minifies all
-# JS and CSS. Always run this after editing any module or stylesheet —
-# production serves only the .min files.
-bash build-min.sh
+Edit calculator modules in `public/js/modules/`. After JS or CSS changes,
+rebuild and include the generated files. The build concatenates modules in
+`public/js/build-js.sh` order and uses the locked local Terser and CSSO CLI.
+Production loads minified files. With `WP_DEBUG` on, check the unminified
+bundle and standalone maker scripts too.
 
-# Release packaging (version stamping, staging, asset verification, zip):
-bash build-zip.sh [version]
+Reserve `bash build-zip.sh [version]` for packaging. It can stamp versions.
+To inspect a package without stamping or rebuilding, use a private output
+directory after a local build. Run the smoke check against a disposable
+WordPress site as shown in the CI workflow.
+
+```bash
+out=$(mktemp -d)
+OUTPUT_DIR="$out" bash build-zip.sh --no-stamp
+unzip -q "$out"/*.zip -d "$out"
+bash tests/packaging/manifest.sh "$out/ambrosia-dosage-calculator"
 ```
 
 ## Architecture
@@ -83,300 +82,213 @@ wp_adc_compounds         # Tryptamine compound definitions
 wp_adc_blacklist         # Blocked IPs/emails
 ```
 
-## Development Workflow
+Use the current site's table prefix in place of `wp_`. On multisite,
+`switch_blog` runs `ADC_DB::init` when switching or restoring sites.
 
-### Code Standards
+## Development checks
+
 ```bash
-# Check PHP code style — bare invocation, so the project's phpcs.xml.dist
-# applies. NEVER pass --standard=WordPress: that bypasses the project
-# config and its deliberate rule exclusions.
-./vendor/bin/phpcs
-
-# Auto-fix PHP code style
-./vendor/bin/phpcbf
-
-# Run static analysis
-phpstan analyse --level=5 includes/ admin/
-
-# Check complexity
-phpmd includes/,admin/ text codesize,unusedcode
+npm test
+npm run lint
+composer lint
+composer analyse
+composer test
 ```
 
-### Testing
-```bash
-# Run PHPUnit tests (requires SVN installed)
-bash bin/install-wp-tests.sh wordpress_test root '' localhost latest
-phpunit
+Use the project PHPCS rules in `phpcs.xml.dist`. Passing
+`--standard=WordPress` bypasses those rules. PHPUnit requires an isolated
+WordPress test database. See `bin/install-wp-tests.sh` and the CI workflow
+for setup. Never point the installer or PHPUnit at a shared site database.
+Set `WP_TESTS_DIR` to the isolated library after verifying its
+`wp-tests-config.php` database and `ABSPATH`. To cover site switching, run
+`WP_MULTISITE=1 composer test -- --group ms-required` with a disposable
+multisite configuration. See the regression workflow below for focused
+tests and browser checks.
 
-# Run specific test
-phpunit tests/test-adc-strains.php
+## Shortcodes and WordPress integration
 
-# Run with coverage (requires xdebug)
-phpunit --coverage-html coverage/
-```
+Use one `[dosage_calculator]` and one optional `[dosage_calculator_qr_maker]`
+per page. The deprecated `[adc_maker_qr]` alias shares the maker's render
+guard. Replace removed `[adc_calculator]` tags with `[dosage_calculator]`.
 
-### JavaScript Linting
-```bash
-# Check JavaScript (requires eslint.config.mjs)
-npx eslint public/js/calculator.js
+The bootstrap registers callbacks on WordPress actions including `init`,
+`rest_api_init`, `wp_enqueue_scripts` and `template_redirect`. It uses
+the WordPress filters `query_vars` for previews and `cron_schedules`
+for Sheets schedules. See `ambrosia-dosage-calculator.php` for registration.
 
-# Auto-fix issues
-npx eslint public/js/calculator.js --fix
-```
+At `template_redirect` priority 5, the frontend header check looks for
+`adc_code`, `adc_preview` or a supported shortcode in post content.
+When headers are still available it sends `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin`.
+A shortcode injected later by a page builder can miss this check.
 
 ## REST API
 
-### Public Endpoints
+Routes below use the `adc/v1` namespace. See `includes/class-adc-rest-api.php`.
 
-#### GET /wp-json/adc/v1/strains
-Get all strains (cached 5min).
+| Public list | Group filter | Potency unit |
+| --- | --- | --- |
+| GET `/strains` | `category` | mcg/g |
+| GET `/edibles` | `product_type` | mcg/piece |
 
-**Parameters:**
-- `category` (string): Filter by category
-- `search` (string): Search by name
-- `min_potency` (int): Minimum psilocybin (mcg)
-- `max_potency` (int): Maximum psilocybin (mcg)
-- `include_inactive` (bool): Include inactive strains
+Both accept `search`, `include_inactive` and inclusive integer bounds
+`min_potency` and `max_potency`. Each bound compares **psilocybin plus
+psilocin**. A row with 4000 and 709 matches both bounds set to 4709.
+Unfiltered lists can reuse five-minute REST transients. Filtered requests
+bypass persistent list caching in both the REST and model layers.
 
-**Response:**
+### Manual submissions
+
+POST `/submit` accepts JSON. For example, this payload represents ten
+pieces with 1000 mcg/piece of psilocybin.
+
 ```json
 {
-  "strains": [
-    {
-      "id": 1,
-      "shortCode": "GT-ABC123",
-      "name": "Golden Teacher",
-      "category": "cubensis",
-      "psilocybin": 5000,
-      "psilocin": 500,
-      "compounds": {...}
-    }
-  ],
-  "grouped": {...},
-  "total": 42
-}
-```
-
-#### GET /wp-json/adc/v1/edibles
-Get all edibles (cached 5min).
-
-**Response:**
-```json
-{
-  "edibles": [...],
-  "grouped": {...},
-  "total": 12,
-  "unitMap": {...}
-}
-```
-
-#### POST /wp-json/adc/v1/submit
-Submit custom strain/edible for review.
-
-**Rate Limit:** 10 requests/15min (burst), 5 requests/hour (sustained)
-
-**Request:**
-```json
-{
-  "type": "strain",
+  "type": "edible",
   "data": {
-    "name": "Custom Strain",
-    "psilocybin": 5000,
-    "psilocin": 500,
-    "batch_number": "ABC123"
-  },
-  "name": "John Doe",
-  "email": "john@example.com",
-  "notes": "Lab tested by..."
+    "name": "Example",
+    "psilocybin": 1000,
+    "psilocin": 0,
+    "piecesPerPackage": 10
+  }
 }
 ```
 
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Thank you! Your submission has been received...",
-  "id": 42
-}
-```
+Approval accepts `piecesPerPackage` or `pieces_per_package`. Counts must
+agree if both are present. Keep per-piece values intact. Exported package
+amounts derive from per-piece values times the count, so rounding may affect
+the total. Resolve ambiguous pending records before approval.
 
-## Hooks & Filters
+Only pending submissions can be approved or rejected. The admin REST routes
+use the submission ID in the URL path and ignore IDs in the query or body.
+A stale decision returns HTTP 409. Approval requires InnoDB for the queue
+and the selected catalog so the insert and status update commit together. Bulk
+approval uses one transaction per submission. If the database cannot confirm
+a commit, check both the queue and the catalog before retrying. Code that
+wraps approval in its own transaction must clear the affected model's cache
+after committing.
 
-### Actions
+The site setting `allow_submit` controls manual submissions from calculator
+and maker. Page controls can hide the UI. The `auto_submit_unknown_qr` setting
+controls automatic collection of qualifying legacy URL payloads.
+Manual requests and legacy URL payloads each have a per-IP burst limit
+of 10 attempts over 15 minutes and an hourly limit of five records.
+Unknown historical sources count toward both hourly limits. Compact
+`d` scans stay local. A bare unknown short code creates no submission and
+sends no email. The redirect shows an error with guidance and hides
+previous results until the user makes a valid selection.
 
-**Plugin Initialization:**
-- `adc_plugin_loaded` - After all classes loaded
-- `adc_rest_api_init` - When REST routes registered
+Manual submissions can return 400 for invalid input, 403 when disabled,
+413 for oversized data and 429 for rate limiting. Admin catalog writes
+map model validation errors to 400. Storage failures remain server errors.
 
-**Database:**
-- `adc_strain_created` - `(int $id, array $data)`
-- `adc_strain_updated` - `(int $id, array $data)`
-- `adc_strain_deleted` - `(int $id)`
-- `adc_edible_created` - `(int $id, array $data)`
-- `adc_edible_updated` - `(int $id, array $data)`
-- `adc_edible_deleted` - `(int $id)`
+## Import and recovery
 
-**Submissions:**
-- `adc_submission_created` - `(int $id, array $data)`
-- `adc_submission_approved` - `(int $submission_id, int $item_id, string $type)`
-- `adc_submission_rejected` - `(int $id, string $reason)`
+- Preview JSON settings changes before applying them. Confirm calculator
+  replacement and Google Sheets settings and scheduling independently.
+  Generate a fresh preview if the saved configuration has changed.
+- Choose CSV **Restore exported rows by short code** explicitly to preserve
+  codes and visibility. Both catalog tables must use InnoDB. Resolve code
+  conflicts before retrying. Use ordinary import modes for older files
+  lacking restore fields.
+- Sheets **Replace** stages one catalog per transaction and locks both
+  InnoDB catalogs to check short codes. Include at least one active row,
+  positive active amounts for active products and a count for each edible.
+  Replace sets omitted and blank compound amounts to zero, including
+  previously nonzero values. Update retains values for omitted columns.
+  Use a single column per quantity. Existing psilocybin and psilocin
+  headers using the micro sign or Greek mu are also recognized for mcg/g.
+  If rollback cannot be confirmed, verify the catalog before retrying.
 
-### Filters
+## Regression workflow
 
-**Data Processing:**
-- `adc_strain_data_before_save` - `(array $data, int $id|null)` - Modify strain data before insert/update
-- `adc_edible_data_before_save` - `(array $data, int $id|null)` - Modify edible data before insert/update
-- `adc_submission_data_before_save` - `(array $data)` - Modify submission before save
+1. Turn a report into the shortest sequence that demonstrates the wrong outcome.
+   Search existing tests first. Extend a nearby test or add a named case describing
+   the expected behavior. Include the issue ID when available.
+2. Use Vitest for pure logic, PHPUnit for WordPress behavior, and Playwright for
+   interactions, layout, persistence, and integration with the shipped bundle.
+   Run just the new case first. Verify it fails for the reported reason. If it
+   cannot be reproduced, record the missing conditions and avoid guessing.
+3. Fix the cause, rebuild changed assets, rerun the same case, then run the affected
+   suite. Keep the regression in CI. Explain what the earlier tests missed in a
+   short test comment when the setup is surprising. Add a neighboring boundary
+   case if it catches a distinct failure.
+4. Report the coverage gap, before/after result and totals. Read failure excerpts
+   first. Open a screenshot or trace only if needed. Avoid full DOM dumps.
 
-**Display:**
-- `adc_shortcode_attributes` - `(array $atts)` - Modify shortcode attributes
-- `adc_calculator_html` - `(string $html, array $atts)` - Modify calculator output HTML
-- `adc_compound_breakdown` - `(array $compounds, int $mcg)` - Modify compound breakdown display
+### Browser checks
 
-**Cache:**
-- `adc_cache_ttl` - `(int $seconds, string $cache_type)` - Modify cache duration (default 300s)
-- `adc_rest_cache_key` - `(string $key, array $params)` - Modify REST cache key
+Run `npm ci` with Chrome installed. The default page is the local WP-CLI home
+plus `/calculator/`. Set `ADC_TEST_URL` for another local calculator page.
+CI creates its own disposable WordPress site and discovers all browser specs.
 
-**Security:**
-- `adc_rate_limit_exceeded` - `(bool $exceeded, string $ip, int $count)` - Override rate limit check
-- `adc_blacklist_check` - `(bool $is_blacklisted, string $type, string $value)` - Override blacklist check
+The full suite needs synthetic pages and products. On an empty disposable
+site, disable cron, install `tests/browser/offline.php` as a must-use plugin
+and activate the calculator. The fixture setup writes to the site's database
+and should run once per clean installation. Set `site` to that installation
+and `url` to its loopback origin. The CI job shows the complete setup.
 
-## Common Tasks
-
-### Add a New Compound
-```php
-// In database or via admin UI
-global $wpdb;
-$wpdb->insert(
-  ADC_DB::table('compounds'),
-  array(
-    'name' => 'New Compound',
-    'slug' => 'new-compound',
-    'unit' => 'mcg',
-    'sort_order' => 10
-  )
-);
-```
-
-### Add a New Template
-```php
-// See admin/class-adc-template-builder.php
-ADC_Template_Builder::get_instance()->save_template(
-  'my-template',
-  array(
-    'name' => 'My Template',
-    'colors' => array(...),
-    'fonts' => array(...)
-  )
-);
-```
-
-### Clear All Caches
 ```bash
-# WP-CLI
-wp transient delete --all
-
-# Or specific pattern
-wp db query "DELETE FROM wp_options WHERE option_name LIKE '_transient_adc_%'"
+id=$(wp --path="${site:?}" eval-file "$PWD/tests/browser/setup.php")
+export ADC_TEST_URL="${url:?}/?page_id=$id"
+npm run test:shared
 ```
 
-### Debug Mode
-```php
-// In wp-config.php
-define('WP_DEBUG', true);
-define('WP_DEBUG_LOG', true);
-define('WP_DEBUG_DISPLAY', false);
+- `npm run test:browser` runs installed Chrome headlessly.
+- `npm run test:shared -- --project=desktop -g "weight"` runs one case via
+  shared Chrome on loopback port 19222. Use `ADC_CDP` with `test:browser`
+  for a different endpoint. Each test gets a fresh context without user cookies.
+- `npm run test:regression` runs Vitest and both browser layouts. Run
+  `composer test` separately with an isolated WordPress test database.
+- For focused logic checks use `npm test -- -t "case name"` or
+  `composer test -- --filter test_name`.
 
-// Then check wp-content/debug.log
-```
-
-## Performance Optimization
-
-### Caching Strategy
-- **REST API**: 5min transient cache (auto-invalidated on CRUD)
-- **Database queries**: Cache versioning (incremented on change)
-- **HTTP headers**: ETag + Cache-Control on public endpoints
-
-### Database Indexes
-All frequently queried columns have indexes:
-- `short_code` (UNIQUE)
-- `category`
-- `is_active`
-- `product_type`
-
-### Front-End Optimization
-- Scripts loaded with `defer` strategy
-- CSS/JS minified in production
-- Lazy-loading of strain/edible data via REST
-
-## Security
-
-### Input Validation
-- All `$_POST` / `$_GET` sanitized via `sanitize_text_field()`, `absint()`, etc.
-- All database queries use `$wpdb->prepare()`
-- All output escaped via `esc_html()`, `esc_attr()`, `esc_url()`
-
-### CSRF Protection
-- All forms use `wp_nonce_field()` / `wp_verify_nonce()`
-- REST API includes nonce in `X-WP-Nonce` header
-
-### Rate Limiting
-- Dual-layer: transient (burst) + database (sustained)
-- Configurable limits via filters
-
-### Security Headers
-- `X-Content-Type-Options: nosniff`
-- `X-Frame-Options: SAMEORIGIN`
-- `Referrer-Policy: strict-origin-when-cross-origin`
-- `X-XSS-Protection: 1; mode=block`
+Use the fixture in tests/browser for new specs. Prefer accessible selectors,
+real interactions and assertions on visible results over sleeps. Keep shared
+site checks free of server-side mutations. Failure artifacts live under
+`$TMPDIR/adc-playwright-<uid>` (normally /tmp) until the next browser run.
+Treat traces as private since they may contain page data.
 
 ## Troubleshooting
 
-### Calculator not appearing
-1. Check shortcode: `[dosage_calculator]` or `[adc_calculator]`
-2. Clear transient cache: `wp transient delete --all`
-3. Check JavaScript console for errors
-4. Verify `WP_DEBUG` is off (minified assets loaded)
-
-### Rate limit errors (429)
-- Wait 15 minutes or clear transient: `wp transient delete adc_rate_limit_<IP_HASH>`
-- Increase limits via filter: `add_filter('adc_rate_limit_burst', function() { return 20; });`
-
-### Stale data after update
-- Cache should auto-clear, but if not: `wp transient delete --all`
-- Or pattern delete: `wp db query "DELETE FROM wp_options WHERE option_name LIKE '_transient_adc_rest_%'"`
-
-### PHPCS errors after update
-- Run auto-fix: `./vendor/bin/phpcbf`
-- Check for syntax errors: `find . -name "*.php" -exec php -l {} \;`
+- If a picker is missing, verify the shortcode and its enabled panels.
+  Check the console and the REST requests for strains and edibles. The
+  browser fetches these lists after the initial page render.
+- To check an asset mismatch, rebuild from the source modules and inspect
+  the network requests with `WP_DEBUG` on and off in a disposable site.
+  The production page requests the minified bundle.
+- If stored calculator data has an unrecognized version, edits stay in
+  the current tab. Reset removes calculator records. It preserves the
+  opt-out marker and the separate maker list.
+- For HTTP 429, check the source and both time windows before retrying.
+  A transient alone does not account for the hourly database count.
+- If a list appears stale, compare a fresh REST response with the
+  browser cache. `ADC_HTTP_Cache` sets ETag and Cache-Control on selected
+  GET routes. For catalog writes, use the model methods that invalidate
+  list caches.
+- If a database update fails, inspect Database Status and the activation
+  errors. Automatic retries wait an hour. An already-current version
+  marker bypasses the automatic upgrade gate.
 
 ## Contributing
 
-### Before Submitting PR
-1. Run `./vendor/bin/phpcs` (zero findings expected — CI enforces this)
-2. Run `./vendor/bin/phpunit` and `npx vitest run` (all tests passing)
-3. Run `npx eslint .` (zero errors — CI enforces this)
-4. Rebuild assets: `bash build-min.sh` (CI fails on build drift)
-5. Versions are stamped by `build-zip.sh` at release time — do not hand-edit
+### Before submitting a pull request
 
-### Commit Messages
-- Use conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`
-- Reference issues: `fix: rate limiting on submit endpoint (#42)`
+1. Run the development checks and `npx eslint .` to match the CI lint scope.
+2. Rebuild the assets and check the diff for unexpected changes. The
+   release packager handles version stamping.
+3. Run the browser regressions and include new test files in the change.
+4. Use conventional commit prefixes such as `fix:` or `test:` and reference
+   related issue numbers.
 
-### Code Review Checklist
-- [ ] Security: nonces, sanitization, escaping
-- [ ] Performance: caching, query optimization
-- [ ] Compatibility: WordPress 6.0+, PHP 8.0+
-- [ ] Tests: unit tests for new features
-- [ ] Documentation: inline comments, README updates
+### Code review checklist
+
+- [ ] Check capabilities and nonces on privileged requests.
+- [ ] Validate input, prepare SQL parameters and escape output for its context.
+- [ ] Check query counts and cache invalidation on changed read paths.
+- [ ] Review compatibility with WordPress 6.0+ and PHP 8.0+.
+- [ ] Include focused tests and update developer and release notes.
 
 ## License
 
 GPL v2 or later
-
----
-
-**Last Updated:** July 19, 2026  
-**Plugin Version:** 2.26.0  
-**WordPress Compatibility:** 6.0+  
-**PHP Compatibility:** 8.0+

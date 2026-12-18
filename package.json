@@ -1,19 +1,23 @@
 {
   "name": "ambrosia-dosage-calculator",
-  "version": "2.26.1",
+  "version": "2.26.2",
   "private": true,
-  "description": "Ambrosia Dosage Calculator WordPress plugin \u2014 JS tooling.",
+  "description": "Ambrosia Dosage Calculator WordPress plugin — JS tooling.",
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint public/js",
-    "build": "bash build-min.sh"
+    "build": "bash build-min.sh",
+    "test:browser": "playwright test -c tests/browser",
+    "test:shared": "ADC_CDP=http://127.0.0.1:19222 npm run --silent test:browser --",
+    "test:regression": "npm run --silent test -- --reporter=dot && npm run --silent test:browser"
   },
   "devDependencies": {
-    "vitest": "^1.6.0",
-    "jsdom": "^24.0.0",
+    "@playwright/test": "^1.66.0",
+    "csso-cli": "^4.0.2",
     "eslint": "^9.0.0",
+    "jsdom": "^24.0.0",
     "terser": "^5.31.0",
-    "csso-cli": "^4.0.2"
+    "vitest": "^1.6.0"
   }
 }

@@ -24,19 +24,30 @@
 	}
 		cacheElements();
 		loadPreferences();
-		// Apply admin-configured defaults if no saved preference exists (JS-005 fix).
-		if ( ! state.strainId && state.config.defaultStrain ) {
-			state.strainId = state.config.defaultStrain;
-		}
-		if ( ! state.edibleId && state.config.defaultEdible ) {
-			state.edibleId = state.config.defaultEdible;
-		}
 		loadLevelCollapseState();
-		parseUrlParams();
+		const params = new URLSearchParams( window.location.search );
+		const missingCode = params.get( 'error' ) === 'not_found' && params.has( 'code' );
+		if ( missingCode ) {
+			showMissingProduct();
+		} else {
+			// Apply admin-configured defaults if no saved preference exists (JS-005 fix).
+			if ( ! state.strainId && state.config.defaultStrain ) {
+				state.strainId = state.config.defaultStrain;
+			}
+			if ( ! state.edibleId && state.config.defaultEdible ) {
+				state.edibleId = state.config.defaultEdible;
+			}
+			parseUrlParams();
+		}
 		const urlTab = getTabFromUrl();
-	if (urlTab) {
-		state.activeTab = urlTab;
-	}
+		// Ignore links to panels omitted by the shortcode, including hash overrides.
+		if ( elements.contentEdibles && ! elements.contentMushrooms ) {
+			state.activeTab = 'edibles';
+		} else if ( elements.contentMushrooms && ! elements.contentEdibles ) {
+			state.activeTab = 'mushrooms';
+		} else if ( urlTab ) {
+			state.activeTab = urlTab;
+		}
 		const searchParams    = new URLSearchParams( window.location.search );
 		const typeParam       = searchParams.get( 'type' ) || searchParams.get( 't' );
 		const urlSpecifiedTab = urlTab || typeParam === 'edible' || typeParam === 'strain' || typeParam === 'e' || typeParam === 'm';
@@ -73,11 +84,11 @@
 	}
 		elements.unitToggle?.forEach( b => { b.classList.toggle( 'active', b.dataset.unit === state.displayUnit ); b.setAttribute( 'aria-pressed', b.dataset.unit === state.displayUnit ? 'true' : 'false' ); } );
 	if (elements.storageConsent) {
-		const dontkeep                  = safeStorageGet( STORAGE_KEYS.dontkeep );
-		elements.storageConsent.checked = dontkeep !== 'true';
-		state.storageConsent            = dontkeep !== 'true';
+		elements.storageConsent.checked = state.storageConsent;
 	}
-		checkForSharedDose();
+		if ( ! missingCode ) {
+			checkForSharedDose();
+		}
 		updateAll();
 		initCollapsible();
 		initLevelCollapse();

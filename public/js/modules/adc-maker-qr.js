@@ -56,6 +56,20 @@
 
 	var FORBIDDEN_CHARS = /[~_]/;
 
+	// Keep relative URLs and already-encoded payloads intact, including the
+	// compact format's literal ~ separators. A fragment always goes last.
+	function appendQuery(baseUrl, query) {
+		var hash = baseUrl.indexOf('#');
+		var base = hash < 0 ? baseUrl : baseUrl.slice(0, hash);
+		var fragment = hash < 0 ? '' : baseUrl.slice(hash);
+		var start = base.indexOf('?');
+		var separator = '?';
+		if (start >= 0) {
+			separator = start === base.length - 1 || base.endsWith('&') ? '' : '&';
+		}
+		return base + separator + query + fragment;
+	}
+
 	/**
 	 * Build a legacy URL for a strain or edible record.
 	 *
@@ -65,6 +79,7 @@
 	 * @returns {string} Full legacy URL.
 	 */
 	function buildLegacyUrl(type, fields, baseUrl) {
+		checkQuantities(type, fields);
 		if (type === 'strain') {
 			var parts = ['name:' + (fields.name || 'Unknown')];
 			STRAIN_COMPOUNDS.forEach(function (key) {
@@ -73,7 +88,7 @@
 					parts.push(key + ':' + v);
 				}
 			});
-			return baseUrl + '?data=' + encodeURIComponent(parts.join(','));
+			return appendQuery(baseUrl, 'data=' + encodeURIComponent(parts.join(',')));
 		}
 
 		if (type === 'edible') {
@@ -86,7 +101,7 @@
 			qs.set('pieces', String(Number(fields.pieces_per_package || fields.pieces || 1)));
 			if (fields.brand) { qs.set('brand', fields.brand); }
 			if (fields.batch) { qs.set('batch', fields.batch); }
-			return baseUrl + '?' + qs.toString();
+			return appendQuery(baseUrl, qs.toString());
 		}
 
 		throw new Error('Unknown maker QR type: ' + type);
@@ -103,6 +118,7 @@
 		if (type !== 'strain' && type !== 'edible') {
 			throw new Error('Unknown maker QR type: ' + type);
 		}
+		checkQuantities(type, fields);
 		var parts = [COMPACT_KEYS.type + '_' + (type === 'edible' ? 'e' : 's')];
 		if (fields.name) {
 			parts.push(COMPACT_KEYS.name + '_' + encodeCompactValue(fields.name));
@@ -122,7 +138,7 @@
 				parts.push(COMPACT_KEYS[key] + '_' + encodeCompactValue(fields[key]));
 			}
 		});
-		return baseUrl + '?d=' + parts.join('~');
+		return appendQuery(baseUrl, 'd=' + parts.join('~'));
 	}
 
 	var STORAGE_KEY = 'adc_maker_qr_v1';
@@ -143,34 +159,39 @@
 	}
 
 	function readStore(winRef) {
-		var w = getWindow(winRef);
-		if (!w || !w.localStorage) { return { records: [] }; }
 		try {
-			var raw = w.localStorage.getItem(STORAGE_KEY);
-			if (!raw) { return { records: [] }; }
+			var raw = getWindow(winRef).localStorage.getItem(STORAGE_KEY);
+			if (raw === null) { return { records: [] }; }
 			var parsed = JSON.parse(raw);
-			if (!parsed || !Array.isArray(parsed.records)) { return { records: [] }; }
-			return parsed;
-		} catch (e) {
-			return { records: [] };
-		}
+			if (parsed && Array.isArray(parsed.records)) { return parsed; }
+		} catch (e) { /* Do not replace blocked or unparseable data with an empty list. */ }
+		throw new Error('Saved QR storage is unavailable or unreadable.');
 	}
 
 	function writeStore(store, winRef) {
-		var w = getWindow(winRef);
-		if (!w || !w.localStorage) { return; }
 		try {
-			w.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+			getWindow(winRef).localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
 		} catch (e) {
 			if (e && (e.name === 'QuotaExceededError' || e.code === 22)) {
-				throw new Error('Browser storage is full. Please delete old saved QR codes.');
+				throw new Error('Browser storage is full.');
 			}
-			throw e;
+			throw new Error('Browser storage is unavailable.');
 		}
 	}
 
+	function isSavedRecord(record) {
+		return record && typeof record.id === 'string' && record.id.length > 0 &&
+			(record.type === 'strain' || record.type === 'edible') &&
+			record.fields && typeof record.fields === 'object' && !Array.isArray(record.fields) &&
+			typeof record.fields.name === 'string' && typeof record.url === 'string' && record.url.length > 0;
+	}
+
 	function loadLocalList(winRef) {
-		return readStore(winRef).records;
+		try {
+			return readStore(winRef).records.filter(isSavedRecord);
+		} catch (e) {
+			return [];
+		}
 	}
 
 	function saveToLocalList(record, winRef) {
@@ -190,14 +211,14 @@
 
 	function deleteFromLocalList(id, winRef) {
 		var store = readStore(winRef);
-		store.records = store.records.filter(function (r) { return r.id !== id; });
+		store.records = store.records.filter(function (r) { return !isSavedRecord(r) || r.id !== id; });
 		writeStore(store, winRef);
 	}
 
 	function markAsSubmitted(id, winRef) {
 		var store = readStore(winRef);
 		store.records = store.records.map(function (r) {
-			if (r.id === id) { r.status = 'submitted'; }
+			if (isSavedRecord(r) && r.id === id) { r.status = 'submitted'; }
 			return r;
 		});
 		writeStore(store, winRef);
@@ -208,6 +229,33 @@
 	var PIECES_MAX = 500;
 	var NAME_MAX   = 100;
 	var BATCH_MAX  = 50;
+
+	function checkQuantities(type, fields) {
+		var errors = Object.values(quantityErrors(type, fields));
+		if (errors.length) { throw new Error(errors[0]); }
+	}
+
+	// Both formats and the stored compounds use whole micrograms.
+	function quantityErrors(type, fields) {
+		var errors = {};
+		var max = type === 'strain' ? STRAIN_MAX : EDIBLE_MAX;
+		var unit = type === 'strain' ? 'mcg/g' : 'mcg/piece';
+		STRAIN_COMPOUNDS.forEach(function (key) {
+			var value = Number(fields[key] ?? 0);
+			if (!Number.isInteger(value) || value < 0 || value > max) {
+				errors[key] = 'Enter a whole number from 0 to ' + max + ' ' + unit + ' for ' + key + '.';
+			}
+		});
+		if (type === 'edible') {
+			var pieces = Number(fields.pieces_per_package ?? fields.pieces);
+			if (fields.pieces != null && Number(fields.pieces) !== pieces) {
+				errors.pieces_per_package = 'The two piece counts must match.';
+			} else if (!Number.isInteger(pieces) || pieces < 1 || pieces > PIECES_MAX) {
+				errors.pieces_per_package = 'Enter a whole number of pieces from 1 to ' + PIECES_MAX + '.';
+			}
+		}
+		return errors;
+	}
 
 	/**
 	 * Validate maker form input.
@@ -250,29 +298,13 @@
 			errors.psilocybin = 'Psilocybin must be greater than 0.';
 		}
 
-		if (type === 'strain') {
-			STRAIN_COMPOUNDS.forEach(function (key) {
-				var v = Number(fields[key] || 0);
-				if (v < 0 || v > STRAIN_MAX) {
-					errors[key] = key + ' must be 0–' + STRAIN_MAX + ' mcg/g.';
-				}
-			});
-		} else if (type === 'edible') {
-			STRAIN_COMPOUNDS.forEach(function (key) {
-				var v = Number(fields[key] || 0);
-				if (v < 0 || v > EDIBLE_MAX) {
-					errors[key] = key + ' must be 0–' + EDIBLE_MAX + ' mcg/piece.';
-				}
-			});
-			var pieces = Number(fields.pieces_per_package || fields.pieces || 0);
-			if (!(pieces >= 1 && pieces <= PIECES_MAX)) {
-				errors.pieces_per_package = 'Pieces per package must be 1–' + PIECES_MAX + '.';
-			}
+		Object.assign(errors, quantityErrors(type, fields));
+		if (type === 'edible') {
 			var totalMg = Number(fields.total_mg || 0);
-			if (!(totalMg > 0)) {
+			if (!Number.isFinite(totalMg) || !(totalMg > 0)) {
 				errors.total_mg = 'Total mg must be greater than 0.';
 			}
-		} else {
+		} else if (type !== 'strain') {
 			errors.type = 'Unknown type.';
 		}
 
@@ -334,6 +366,7 @@
 		}).then(function (res) {
 			if (res.ok) {
 				return res.json().then(function (j) {
+					if (!j || j.success !== true) { return { success: false, error: 'server_error' }; }
 					return { success: true, id: j.id };
 				});
 			}

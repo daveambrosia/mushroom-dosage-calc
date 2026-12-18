@@ -3,7 +3,7 @@
  * Plugin Name: Ambrosia Dosage Calculator
  * Plugin URI: https://ambrosia.church/calculator
  * Description: Psilocybin dosage calculator with strain & edible management, QR codes, and customizable templates.
- * Version: 2.26.1
+ * Version: 2.26.2
  * Author: Church of Ambrosia
  * Author URI: https://ambrosia.church
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'ADC_VERSION', '2.26.1' );
+define( 'ADC_VERSION', '2.26.2' );
 define( 'ADC_DB_VERSION', '2.1.0' );
 define( 'ADC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ADC_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -147,7 +147,9 @@ class Ambrosia_Dosage_Calculator {
 		// current or an earlier priority, so they would never fire. That is
 		// exactly how check_db_update was dead for several releases; such
 		// registrations belong at file scope (see the bottom of this file).
+		add_action( 'add_option_adc_settings', array( 'ADC_DB', 'invalidate_cache' ) );
 		add_action( 'update_option_adc_settings', array( 'ADC_DB', 'invalidate_cache' ) );
+		add_action( 'delete_option_adc_settings', array( 'ADC_DB', 'invalidate_cache' ) );
 
 		add_action( 'init', array( $this, 'init' ) );
 		add_action( 'rest_api_init', array( $this, 'register_rest_routes' ) );
@@ -215,22 +217,22 @@ class Ambrosia_Dosage_Calculator {
 	public function check_db_update() {
 		$current_db_version = get_option( 'adc_db_version', '1.0.0' );
 		if ( version_compare( $current_db_version, ADC_DB_VERSION, '<' ) ) {
-			$last_attempt = get_transient( 'adc_db_update_attempt' );
-			if ( $last_attempt ) {
-				return;
+			if ( ! get_transient( 'adc_db_update_attempt' ) ) {
+				set_transient( 'adc_db_update_attempt', time(), HOUR_IN_SECONDS );
+				ADC_Activator::activate();
 			}
-			set_transient( 'adc_db_update_attempt', time(), HOUR_IN_SECONDS );
-			ADC_Activator::activate();
 
-			$updated_version = get_option( 'adc_db_version', '1.0.0' );
-			if ( version_compare( $updated_version, ADC_DB_VERSION, '<' ) ) {
-				add_action(
-					'admin_notices',
-					function () {
-						echo '<div class="notice notice-error"><p><strong>Ambrosia Dosage Calculator:</strong> Database update failed. Please deactivate and reactivate the plugin.</p></div>';
-					}
-				);
-			}
+			// The first failed attempt can happen on a front-end request.
+			add_action( 'admin_notices', array( $this, 'database_update_notice' ) );
+		}
+	}
+
+	/**
+	 * Report pending upgrades even during the retry delay, until repair succeeds.
+	 */
+	public function database_update_notice() {
+		if ( version_compare( get_option( 'adc_db_version', '1.0.0' ), ADC_DB_VERSION, '<' ) ) {
+			echo '<div class="notice notice-error"><p><strong>Ambrosia Dosage Calculator:</strong> Database update failed. Check Database Status in the calculator settings. The plugin will retry after one hour.</p></div>';
 		}
 	}
 
@@ -489,16 +491,17 @@ window.addEventListener('resize', function() {
 	 * Idempotent: WordPress ignores repeat enqueues of the same handle.
 	 *
 	 * @since 2.26.1
-	 * @param bool $has_maker_qr Whether the dedicated maker QR page assets are needed.
+	 * @param bool        $has_maker_qr Whether the dedicated maker QR page assets are needed.
+	 * @param string|null $template     Effective calculator template, if known.
 	 * @return void
 	 */
-	public function enqueue_calculator_assets( $has_maker_qr = false ) {
+	public function enqueue_calculator_assets( $has_maker_qr = false, $template = null ) {
 		// Use minified assets in production (when WP_DEBUG is false)
 		$min = ( defined( 'WP_DEBUG' ) && WP_DEBUG ) ? '' : '.min';
 
 		// Self-hosted fonts: only load for templates that use Space Mono / Work Sans
 		// Replaced Google Fonts CDN for GDPR compliance and faster loading (v2.12.50)
-		$template    = ADC_DB::get_setting( 'template', 'default' );
+		$template    = $template ?? ADC_DB::get_setting( 'template', 'default' );
 		$needs_fonts = in_array( $template, array( 'brutal', 'neon' ), true );
 		$css_deps    = array();
 		if ( $needs_fonts ) {
@@ -545,17 +548,6 @@ window.addEventListener('resize', function() {
 			array(
 				'in_footer' => true,
 				'strategy'  => 'defer',
-			)
-		);
-
-		// Pass data to JS
-		wp_localize_script(
-			'adc-calculator',
-			'adcData',
-			array(
-				'restUrl' => rest_url( 'adc/v1/' ),
-				'nonce'   => wp_create_nonce( 'wp_rest' ),
-				'version' => ADC_VERSION,
 			)
 		);
 
@@ -613,6 +605,30 @@ window.addEventListener('resize', function() {
 			);
 		}
 
+		// The early content pass and late shortcode render share the same script
+		// registry. Enqueue any additional dependencies above, but localize once.
+		$scripts = wp_scripts();
+		$site    = get_current_blog_id();
+		if ( $site === $scripts->get_data( 'adc-maker-qr', 'adc_config_site' ) &&
+			$site === $scripts->get_data( 'adc-calculator', 'adc_config_site' ) ) {
+			if ( $has_maker_qr && ! $scripts->get_data( 'adc-maker-qr', 'adc_dedicated' ) ) {
+				wp_add_inline_script( 'adc-maker-qr', 'adcMakerQr.isDedicatedPage = true;', 'before' );
+				$scripts->add_data( 'adc-maker-qr', 'adc_dedicated', true );
+			}
+			return;
+		}
+
+		// Pass data to JS
+		wp_localize_script(
+			'adc-calculator',
+			'adcData',
+			array(
+				'restUrl' => rest_url( 'adc/v1/' ),
+				'nonce'   => wp_create_nonce( 'wp_rest' ),
+				'version' => ADC_VERSION,
+			)
+		);
+
 		wp_localize_script(
 			'adc-maker-qr',
 			'adcMakerQr',
@@ -623,6 +639,9 @@ window.addEventListener('resize', function() {
 				'isDedicatedPage' => $has_maker_qr,
 			)
 		);
+		$scripts->add_data( 'adc-calculator', 'adc_config_site', $site );
+		$scripts->add_data( 'adc-maker-qr', 'adc_config_site', $site );
+		$scripts->add_data( 'adc-maker-qr', 'adc_dedicated', $has_maker_qr );
 	}
 
 	/**
@@ -769,6 +788,8 @@ register_deactivation_hook( __FILE__, array( 'ADC_Activator', 'deactivate' ) );
 // ADC_DB is required above, so priority 1 is safe here; check_db_update runs
 // at 20, after adc_init (10) has constructed the plugin and loaded its deps.
 add_action( 'plugins_loaded', array( 'ADC_DB', 'init' ), 1 );
+// WordPress fires this after switching the database and object cache in both directions.
+add_action( 'switch_blog', array( 'ADC_DB', 'init' ), 1, 0 );
 
 /**
  * Run the DB version check/migration after the plugin is fully initialized.

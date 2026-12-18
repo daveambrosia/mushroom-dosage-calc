@@ -1,7 +1,7 @@
 #!/bin/bash
 # ADC Build Script: Minify CSS and JS for production
 # Requires: terser (JS), csso-cli (CSS)
-# Install: npm install -g terser csso-cli
+# Install the locked tools with npm ci. Use npm run build or add node_modules/.bin to PATH.
 
 set -e
 
@@ -23,11 +23,11 @@ echo "PHP syntax: OK"
 
 # Check dependencies
 if ! command -v terser &>/dev/null; then
-    echo "ERROR: terser not found. Install with: npm install -g terser"
+    echo "ERROR: terser not found. Run npm ci and use npm run build."
     exit 1
 fi
 if ! command -v csso &>/dev/null; then
-    echo "ERROR: csso not found. Install with: npm install -g csso-cli"
+    echo "ERROR: csso not found. Run npm ci and use npm run build."
     exit 1
 fi
 

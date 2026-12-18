@@ -16,6 +16,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class ADC_CSV_Importer {
 
+	private const COMPOUNDS = array( 'psilocybin', 'psilocin', 'norpsilocin', 'baeocystin', 'norbaeocystin', 'aeruginascin' );
+
 	/**
 	 * Header mappings for fuzzy matching
 	 *
@@ -25,8 +27,8 @@ class ADC_CSV_Importer {
 		'name'               => array( 'name', 'strain', 'strain name', 'product', 'product name', 'title' ),
 		'batch_number'       => array( 'batch', 'batch number', 'batch_number', 'batch #', 'lot', 'lot number' ),
 		'category'           => array( 'category', 'cat', 'type', 'strain type', 'species' ),
-		'psilocybin'         => array( 'psilocybin', 'psilocybin %', 'psilocybin_mcg', 'psilocybin mcg/g', 'psilo' ),
-		'psilocin'           => array( 'psilocin', 'psilocin %', 'psilocin_mcg', 'psilocin mcg/g' ),
+		'psilocybin'         => array( 'psilocybin', 'psilocybin %', 'psilocybin_mcg', 'psilocybin mcg/g', "psilocybin \u{00B5}g/g", "psilocybin \u{03BC}g/g", 'psilo' ),
+		'psilocin'           => array( 'psilocin', 'psilocin %', 'psilocin_mcg', 'psilocin mcg/g', "psilocin \u{00B5}g/g", "psilocin \u{03BC}g/g" ),
 		'norpsilocin'        => array( 'norpsilocin', 'norpsilocin %', 'norpsilocin_mcg', 'norpsilo' ),
 		'baeocystin'         => array( 'baeocystin', 'baeocystin %', 'baeocystin_mcg', 'baeo' ),
 		'norbaeocystin'      => array( 'norbaeocystin', 'norbaeocystin %', 'norbaeocystin_mcg', 'norbaeo' ),
@@ -123,12 +125,15 @@ class ADC_CSV_Importer {
 									<option value="skip">Skip duplicates (by name)</option>
 									<option value="update">Update existing (by name)</option>
 									<option value="import">Import all (may create duplicates)</option>
+									<option value="restore">Restore exported rows by short code (includes visibility)</option>
 								</select>
+								<p class="description">Only Restore uses the exported short codes and visibility. It adds missing codes and updates matching products immediately. Products outside the file stay unchanged.</p>
+								<p class="description">Use a calculator CSV export with <code>name</code>, <code>short_code</code>, <code>is_active</code> (1 or 0), <code>psilocybin</code> and, for edibles, <code>pieces_per_package</code>. Keep the original headers. Each code must identify one product and batch.</p>
 							</td>
 						</tr>
 					</table>
 					
-					<?php submit_button( 'Upload and Preview' ); ?>
+					<?php submit_button( 'Upload and Import' ); ?>
 				</form>
 			</div>
 			
@@ -210,10 +215,15 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 			return new WP_Error( 'upload_error', 'Temporary file missing.' );
 		}
 		$file               = sanitize_text_field( wp_unslash( $_FILES['csv_file']['tmp_name'] ) );
-		$type               = isset( $_POST['import_type'] ) ? sanitize_key( wp_unslash( $_POST['import_type'] ) ) : '';
+		$type               = isset( $_POST['import_type'] ) ? wp_unslash( $_POST['import_type'] ) : '';
 		$default_category   = isset( $_POST['default_category'] ) ? sanitize_key( wp_unslash( $_POST['default_category'] ) ) : '';
-		$duplicate_handling = isset( $_POST['skip_duplicates'] ) ? sanitize_key( wp_unslash( $_POST['skip_duplicates'] ) ) : '';
+		$duplicate_handling = isset( $_POST['skip_duplicates'] ) ? wp_unslash( $_POST['skip_duplicates'] ) : 'skip';
 		// phpcs:enable WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.NonceVerification.Missing
+
+		// Match the submitted choice exactly. Sanitizing an unknown value into "restore" would opt the user in.
+		if ( ! in_array( $type, array( 'strain', 'edible' ), true ) || ! in_array( $duplicate_handling, array( 'skip', 'update', 'import', 'restore' ), true ) ) {
+			return new WP_Error( 'invalid_import', 'Choose a valid import type and duplicate handling option.' );
+		}
 
 		// Read CSV
 		$handle = fopen( $file, 'r' );
@@ -226,6 +236,14 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 		if ( ! $headers ) {
 			fclose( $handle );
 			return new WP_Error( 'parse_error', 'Could not parse CSV headers.' );
+		}
+
+		if ( 'restore' === $duplicate_handling ) {
+			try {
+				return self::restore( $handle, $headers, $type, $default_category );
+			} finally {
+				fclose( $handle );
+			}
 		}
 
 		// Map headers
@@ -263,19 +281,15 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 			}
 
 			// Map row data
-			$data             = self::map_row( $row, $column_map, $headers );
-			$data['category'] = $data['category'] ?: $default_category;
+			$data = self::map_row( $row, $column_map, $headers );
+			if ( 'strain' === $type && empty( $data['category'] ) ) {
+				$data['category'] = $default_category;
+			}
 
 			// CSV (like the Google Sheet) stores compound values as mcg per PACKAGE (total).
 			// The DB and calculator JS expect mcg per PIECE. Divide by pieces_per_package here.
 			if ( 'edible' === $type ) {
-				$pieces          = max( 1, intval( $data['pieces_per_package'] ?? 1 ) );
-				$compound_fields = array( 'psilocybin', 'psilocin', 'norpsilocin', 'baeocystin', 'norbaeocystin', 'aeruginascin' );
-				foreach ( $compound_fields as $field ) {
-					if ( isset( $data[ $field ] ) ) {
-						$data[ $field ] = intval( round( $data[ $field ] / $pieces ) );
-					}
-				}
+				$data = self::per_piece( $data );
 			}
 
 			// Calculate total_mg from psilocybin + psilocin if not provided (for edibles)
@@ -340,6 +354,208 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 			'skipped'  => $skipped,
 			'errors'   => array_slice( $errors, 0, 10 ), // Limit errors shown
 		);
+	}
+
+	/**
+	 * Convert the six CSV package totals to whole units per piece exactly once.
+	 *
+	 * @param array $data Edible CSV fields.
+	 * @return array Model input.
+	 */
+	private static function per_piece( $data ) {
+		$pieces = max( 1, intval( $data['pieces_per_package'] ?? 1 ) );
+		foreach ( self::COMPOUNDS as $field ) {
+			if ( isset( $data[ $field ] ) ) {
+				$data[ $field ] = intval( round( $data[ $field ] / $pieces ) );
+			}
+		}
+		return $data;
+	}
+
+	/**
+	 * Only an explicit restore accepts identity and visibility. No fuzzy mapping.
+	 *
+	 * @param resource $handle           Uploaded CSV after its header.
+	 * @param array    $headers          Original header cells.
+	 * @param string   $type             Catalog type.
+	 * @param string   $default_category Category for new strains.
+	 * @return array|WP_Error Import summary or error.
+	 */
+	private static function restore( $handle, $headers, $type, $default_category ) {
+		global $wpdb;
+		$headers[0] = preg_replace( '/^\xEF\xBB\xBF/', '', (string) $headers[0] );
+		$required   = array( 'name', 'short_code', 'is_active', 'psilocybin' );
+		if ( 'edible' === $type ) {
+			$required[] = 'pieces_per_package';
+		}
+		$allowed = array_merge(
+			$required,
+			self::COMPOUNDS,
+			array( 'batch_number', 'notes', 'sort_order' ),
+			'strain' === $type ? array( 'category' ) : array( 'brand', 'product_type' )
+		);
+		if ( array_diff( $required, $headers ) || array_diff( $headers, $allowed ) || count( $headers ) !== count( array_unique( $headers ) ) ) {
+			return new WP_Error( 'invalid_headers', 'Restore requires the original CSV export headers for the selected catalog. Use a regular import for older files.' );
+		}
+
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+			return new WP_Error( 'restore_failed', 'Could not start the CSV restore transaction.' );
+		}
+		try {
+			$count = self::restore_rows( $handle, $headers, $type, $default_category );
+			if ( ! is_wp_error( $count ) && false === $wpdb->query( 'COMMIT' ) ) {
+				$count = new WP_Error( 'restore_failed', 'Could not commit the CSV restore.' );
+			}
+		} catch ( Throwable $exception ) {
+			$count = new WP_Error( 'restore_failed', 'Unexpected error during CSV restore.' );
+		}
+		if ( is_wp_error( $count ) ) {
+			if ( false === $wpdb->query( 'ROLLBACK' ) ) {
+				return new WP_Error( 'rollback_failed', 'Could not confirm the rollback. Verify the catalog before retrying.' );
+			}
+			return $count;
+		}
+
+		$model = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
+		$model::clear_cache();
+		return array(
+			'imported' => $count,
+			'skipped'  => 0,
+			'errors'   => array(),
+		);
+	}
+
+	/**
+	 * Validate exported integer values before absint or rounding can change them.
+	 *
+	 * @param array $data    Fields from one CSV record.
+	 * @param int   $row_num CSV record number for errors.
+	 * @return array|WP_Error Parsed model fields or an error.
+	 */
+	private static function restore_numbers( $data, $row_num ) {
+		if ( isset( $data['sort_order'] ) ) {
+			$order = filter_var( $data['sort_order'], FILTER_VALIDATE_INT );
+			if ( false === $order || $order < -2147483648 || $order > 2147483647 ) {
+				return new WP_Error( 'invalid_number', "Row $row_num: Invalid sort order." );
+			}
+			$data['sort_order'] = $order;
+		}
+		$pieces = filter_var( $data['pieces_per_package'] ?? 1, FILTER_VALIDATE_INT );
+		if ( false === $pieces || $pieces < 1 || $pieces > 4294967295 ) {
+			return new WP_Error( 'invalid_count', "Row $row_num: Invalid piece count." );
+		}
+		foreach ( self::COMPOUNDS as $field ) {
+			if ( ! isset( $data[ $field ] ) ) {
+				continue;
+			}
+			$value = filter_var( $data[ $field ], FILTER_VALIDATE_INT );
+			if ( false === $value || $value < 0 || $value > 4294967295 * $pieces ) {
+				return new WP_Error( 'invalid_number', "Row $row_num: Invalid integer in $field." );
+			}
+			$data[ $field ] = $value;
+		}
+		return isset( $data['pieces_per_package'] ) ? self::per_piece( $data ) : $data;
+	}
+
+	/**
+	 * Lock each short code in both catalogs, stage the complete upload, then save.
+	 * QR redirects check strains before edibles, so a code may only have one owner.
+	 *
+	 * @param resource $handle           Uploaded CSV after its header.
+	 * @param array    $headers          Validated field names.
+	 * @param string   $type             Catalog type.
+	 * @param string   $default_category Category for new strains.
+	 * @return int|WP_Error Pending row count or an error requiring rollback.
+	 */
+	private static function restore_rows( $handle, $headers, $type, $default_category ) {
+		global $wpdb;
+		$model   = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
+		$staged  = array();
+		$row_num = 1;
+		// phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition
+		while ( ( $row = fgetcsv( $handle, null, ',', '"', '\\' ) ) !== false ) {
+			++$row_num;
+			if ( array( null ) === $row ) {
+				continue;
+			}
+			if ( count( $headers ) !== count( $row ) ) {
+				return new WP_Error( 'invalid_row', "Row $row_num: Wrong number of CSV fields." );
+			}
+			$data = array_combine( $headers, $row );
+			$code = strtoupper( $data['short_code'] );
+			if ( '0' === $code || ! preg_match( '/^[A-Z0-9-]{1,20}$/D', $code ) || isset( $staged[ $code ] ) ) {
+				return new WP_Error( 'invalid_code', "Row $row_num: Invalid or duplicate short code." );
+			}
+			if ( ! in_array( $data['is_active'], array( '0', '1' ), true ) ) {
+				return new WP_Error( 'invalid_status', "Row $row_num: is_active must be 0 or 1." );
+			}
+			$data = self::restore_numbers( $data, $row_num );
+			if ( is_wp_error( $data ) ) {
+				return $data;
+			}
+
+			$existing = null;
+			foreach ( array( 'strain', 'edible' ) as $catalog ) {
+				$table = ADC_DB::table( $catalog . 's' );
+				if ( false === $wpdb->query( $wpdb->prepare( "SELECT * FROM $table WHERE short_code = %s FOR UPDATE", $data['short_code'] ) ) ) {
+					return new WP_Error( 'restore_failed', "Row $row_num: Could not verify the short code." );
+				}
+				if ( ! $wpdb->last_result ) {
+					continue;
+				}
+				$existing = (array) $wpdb->last_result[0];
+				if ( $catalog !== $type || $data['short_code'] !== $existing['short_code'] || $data['name'] !== $existing['name'] ) {
+					return new WP_Error( 'code_conflict', "Row $row_num: Short code belongs to another product." );
+				}
+				if ( isset( $data['batch_number'] ) && '' !== (string) $existing['batch_number'] && $data['batch_number'] !== $existing['batch_number'] ) {
+					return new WP_Error( 'batch_conflict', "Row $row_num: Short code belongs to another batch." );
+				}
+			}
+			if ( 'strain' === $type && ! $existing && ! isset( $data['category'] ) && '' !== $default_category ) {
+				$data['category'] = $default_category;
+			}
+			$prepared = $model::prepare_for_save( $data, $existing );
+			if ( is_wp_error( $prepared ) ) {
+				return new WP_Error( 'invalid_row', "Row $row_num: " . $prepared->get_error_message() );
+			}
+			if ( $wpdb->last_error ) {
+				return new WP_Error( 'restore_failed', "Row $row_num: Could not validate this product." );
+			}
+			// A CSV export represents both NULL and an empty batch as a blank.
+			// Preserve that distinction when restoring to the original row.
+			if ( $existing && null === $existing['batch_number'] && '' === $prepared['batch_number'] ) {
+				unset( $prepared['batch_number'] );
+			}
+			// WordPress can disable strict SQL mode. Guard unsigned columns and the derived total.
+			foreach ( $prepared as $field => $value ) {
+				if ( is_int( $value ) && $value > 4294967295 ) {
+					return new WP_Error( 'invalid_number', "Row $row_num: $field exceeds the database limit." );
+				}
+			}
+			$staged[ $code ] = array( $row_num, $existing['id'] ?? null, $prepared );
+		}
+		if ( ! $staged || ! feof( $handle ) ) {
+			return new WP_Error( 'invalid_csv', 'CSV restore requires a readable file with at least one product.' );
+		}
+
+		$engines = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s) AND ENGINE = 'InnoDB'",
+				ADC_DB::table( 'strains' ),
+				ADC_DB::table( 'edibles' )
+			)
+		);
+		if ( 2 !== (int) $engines ) {
+			return new WP_Error( 'unsupported_engine', 'CSV restore requires both catalog tables to use InnoDB.' );
+		}
+		$table = ADC_DB::table( $type . 's' );
+		foreach ( $staged as list( $row_num, $id, $data ) ) {
+			$ok = null === $id ? 1 === $wpdb->insert( $table, $data ) : false !== $wpdb->update( $table, $data, array( 'id' => $id ) );
+			if ( ! $ok ) {
+				return new WP_Error( 'write_failed', "Row $row_num: Could not save the product." );
+			}
+		}
+		return count( $staged );
 	}
 
 	/**

@@ -54,7 +54,9 @@
 		var savedListEl  = root.querySelector('[data-adc-maker-saved-list]');
 		var savedEmptyEl = root.querySelector('[data-adc-maker-saved-empty]');
 
-		var currentRecordId = null;
+		var selected = null;
+		var rendering = 0;
+		var pending = false;
 
 		function setFeedback(text, kind) {
 			feedbackEl.replaceChildren();
@@ -84,7 +86,7 @@
 			input.dataset.field = field.key;
 			if (field.type === 'number') {
 				input.min = '0';
-				input.step = field.key === 'pieces_per_package' ? '1' : 'any';
+				input.step = field.key === 'total_mg' ? 'any' : '1';
 			}
 			wrapper.appendChild(input);
 
@@ -107,7 +109,7 @@
 			fieldsEl.querySelectorAll('input[data-field]').forEach(function (input) {
 				var key = input.dataset.field;
 				if (input.type === 'number') {
-					data[key] = input.value === '' ? 0 : Number(input.value);
+					data[key] = input.value === '' && !input.validity.badInput ? 0 : input.valueAsNumber;
 				} else {
 					data[key] = input.value.trim();
 				}
@@ -183,8 +185,13 @@
 				delBtn.className = 'button button-link-delete';
 				delBtn.textContent = 'Delete';
 				delBtn.addEventListener('click', function () {
-					MakerQR.deleteFromLocalList(record.id);
-					renderSavedList();
+					try {
+						MakerQR.deleteFromLocalList(record.id);
+						if (selected && selected.id === record.id) { clearPreview(); }
+						renderSavedList();
+					} catch (err) {
+						setFeedback('Could not delete this code. ' + err.message, 'error');
+					}
 				});
 				li.appendChild(delBtn);
 
@@ -192,32 +199,67 @@
 			});
 		}
 
-		function showPreview(url) {
-			placeholder.style.display = 'none';
-			canvas.style.display = '';
-			urlRow.style.display = '';
-			urlInput.value = url;
-			return MakerQR.renderQR(canvas, url, 256);
+		function clearPreview() {
+			rendering++;
+			selected = null;
+			placeholder.style.display = '';
+			canvas.style.display = 'none';
+			urlRow.style.display = 'none';
+			downloadBtn.style.display = 'none';
+			if (submitBtn) { submitBtn.style.display = 'none'; }
+			setFeedback('', 'info');
+		}
+
+		// Only a completed preview can be downloaded or submitted. A form edit
+		// invalidates the selection, including any render still in progress.
+		function showPreview(record, save) {
+			clearPreview();
+			var version = rendering;
+			var next = document.createElement('canvas');
+			MakerQR.renderQR(next, record.url, 256).then(function () {
+				if (version !== rendering) { return; }
+				canvas.width = next.width;
+				canvas.height = next.height;
+				canvas.getContext('2d').drawImage(next, 0, 0);
+				placeholder.style.display = 'none';
+				canvas.style.display = '';
+				urlRow.style.display = '';
+				urlInput.value = record.url;
+				downloadBtn.style.display = '';
+
+				if (save) {
+					try {
+						record.id = MakerQR.saveToLocalList(record);
+						renderSavedList();
+						setFeedback('QR generated and saved to your list.', 'success');
+					} catch (err) {
+						setFeedback('QR generated but not saved. ' + err.message + ' Download the PNG to keep it.', 'error');
+					}
+				} else {
+					setFeedback('Selected saved code: ' + summaryFor(record) + '. Edit the form to start a new draft.', 'info');
+				}
+				selected = record;
+				if (submitBtn && record.status !== 'submitted') { submitBtn.style.display = ''; }
+			}).catch(function (err) {
+				if (version === rendering) { setFeedback('Could not render QR: ' + err.message, 'error'); }
+			});
 		}
 
 		function showSavedRecord(record) {
-			currentRecordId = record.id;
-			showPreview(record.url).then(function () {
-				downloadBtn.style.display = '';
-				submitBtn.style.display = record.status === 'submitted' ? 'none' : '';
-				setFeedback('', 'info');
-			}).catch(function (err) {
-				setFeedback('Could not render QR: ' + err.message, 'error');
-			});
+			showPreview(record, false);
 		}
 
 		function downloadSavedRecord(record) {
-			MakerQR.renderQR(canvas, record.url, 1024).then(function () {
-				MakerQR.downloadCanvasPng(canvas, 'qr-' + slug(record.fields.name) + '.png');
-				MakerQR.renderQR(canvas, record.url, 256);
+			// A list download is independent of the code currently on screen.
+			var png = document.createElement('canvas');
+			MakerQR.renderQR(png, record.url, 1024).then(function () {
+				MakerQR.downloadCanvasPng(png, 'qr-' + slug(record.fields.name) + '.png');
+			}).catch(function (err) {
+				setFeedback('Could not download QR: ' + err.message, 'error');
 			});
 		}
 
+		form.addEventListener('input', clearPreview);
 		form.addEventListener('change', function (e) {
 			if (e.target && e.target.name === 'type') {
 				renderFields();
@@ -246,28 +288,11 @@
 			clearFieldErrors();
 
 			var url = MakerQR.buildCompactUrl(type, fields, cfg.calculatorUrl || '/');
-			showPreview(url).then(function () {
-				try {
-					currentRecordId = MakerQR.saveToLocalList({ type: type, fields: fields, url: url });
-					renderSavedList();
-					downloadBtn.style.display = '';
-					submitBtn.style.display = '';
-					setFeedback('QR generated and saved to your list.', 'success');
-				} catch (err) {
-					setFeedback(err.message, 'error');
-				}
-			}).catch(function (err) {
-				setFeedback('Could not render QR: ' + err.message, 'error');
-			});
+			showPreview({ type: type, fields: fields, url: url, status: 'local' }, true);
 		});
 
 		downloadBtn.addEventListener('click', function () {
-			var fields = readFields();
-			var url = urlInput.value;
-			MakerQR.renderQR(canvas, url, 1024).then(function () {
-				MakerQR.downloadCanvasPng(canvas, 'qr-' + slug(fields.name) + '.png');
-				MakerQR.renderQR(canvas, url, 256);
-			});
+			if (selected) { downloadSavedRecord(selected); }
 		});
 
 		copyBtn.addEventListener('click', function () {
@@ -280,29 +305,46 @@
 			setFeedback('URL copied.', 'info');
 		});
 
-		submitBtn.addEventListener('click', function () {
-			var fields = readFields();
-			var type   = getCurrentType();
-			var email  = window.prompt('Your email (optional, used only to follow up on your submission):') || '';
-
-			var record = {
-				type: type,
-				fields: fields,
-				makerEmail: email,
-				lab: fields.lab || '',
-				website: ''
-			};
+		if (submitBtn) submitBtn.addEventListener('click', function () {
+			if (!selected || pending || selected.status === 'submitted') { return; }
+			var record = selected;
+			if (!MakerQR.validate(record.type, record.fields).valid) {
+				setFeedback('Review the saved values and generate a new code before submitting.', 'error');
+				return;
+			}
+			var email = window.prompt('Your email (optional, used only to follow up on your submission):');
+			if (email === null) { return; }
+			pending = true;
 			submitBtn.disabled = true;
 			setFeedback('Submitting...', 'info');
-			MakerQR.submitToChurch(record).then(function (res) {
+			MakerQR.submitToChurch({
+				type: record.type,
+				fields: record.fields,
+				makerEmail: email,
+				lab: record.fields.lab || '',
+				website: ''
+			}).then(function (res) {
+				pending = false;
 				submitBtn.disabled = false;
+				var stillSelected = selected === record || (selected && record.id && selected.id === record.id);
 				if (res.success) {
-					if (currentRecordId) { MakerQR.markAsSubmitted(currentRecordId); }
-					renderSavedList();
-					submitBtn.style.display = 'none';
-					setFeedback('Submitted! Thank you.', 'success');
+					var message = 'Submitted! Thank you.';
+					if (record.id) {
+						try {
+							MakerQR.markAsSubmitted(record.id);
+							renderSavedList();
+						} catch (err) {
+							message = 'Submitted, but the local badge could not be saved. ' + err.message;
+						}
+					}
+					if (stillSelected) {
+						selected.status = 'submitted';
+						submitBtn.style.display = 'none';
+						setFeedback(message, 'success');
+					}
 					return;
 				}
+				if (!stillSelected) { return; }
 				if (res.error === 'rate_limited') {
 					setFeedback('You have submitted recently. Please try again later.', 'error');
 				} else if (res.error === 'payload_too_large') {
@@ -310,7 +352,7 @@
 				} else if (res.error === 'spam_detected') {
 					setFeedback('Submission blocked.', 'error');
 				} else if (res.error === 'network_error') {
-					setFeedback('Could not reach the church server. Saved locally; try again later.', 'error');
+					setFeedback('Could not reach the server. Try again later.', 'error');
 				} else {
 					setFeedback('Server error. Try again later.', 'error');
 				}
