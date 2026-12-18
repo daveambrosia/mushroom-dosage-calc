@@ -27,11 +27,12 @@ class Test_ADC_QR_Scan_Log extends WP_UnitTestCase {
 	/**
 	 * Simulate the public landing page. WordPress may consume error during routing.
 	 *
-	 * @param string $query URL query before WordPress parsing.
+	 * @param string $query  URL query before WordPress parsing.
 	 * @param string $method Request method.
+	 * @param string $tag    Calculator shortcode with optional panel settings.
 	 * @return string Inline calculator data seen by visitors.
 	 */
-	private function open_link( $query, $method = 'GET' ): string {
+	private function open_link( $query, $method = 'GET', $tag = '[dosage_calculator]' ): string {
 		global $wp_scripts;
 		// phpcs:ignore WordPress.Security.NonceVerification,WordPress.Security.ValidatedSanitizedInput -- Save test globals for exact restoration.
 		$state  = array( $_GET, $_SERVER, $wp_scripts );
@@ -43,7 +44,7 @@ class Test_ADC_QR_Scan_Log extends WP_UnitTestCase {
 			$_SERVER['QUERY_STRING']   = wp_slash( $query );
 			$_SERVER['REQUEST_METHOD'] = $method;
 			$wp_scripts                = new WP_Scripts();
-			do_shortcode( '[dosage_calculator][dosage_calculator]' );
+			do_shortcode( $tag . $tag );
 			$inline = implode( '', $wp_scripts->get_data( 'adc-calculator', 'before' ) );
 			$this->assertStringContainsString( 'var adcConfig', $inline );
 			$this->assertSame( $before, ADC_Submissions::count_by_status() );
@@ -51,6 +52,125 @@ class Test_ADC_QR_Scan_Log extends WP_UnitTestCase {
 		} finally {
 			list( $_GET, $_SERVER, $wp_scripts ) = $state;
 		}
+	}
+
+	/** IMP-008. Both redirect targets and printed direct links reach the same render. */
+	public function test_imp008_one_open_per_landing_even_with_duplicate_shortcodes(): void {
+		global $wpdb;
+		// Older catalogs can share one code. Resolve each link to its intended type.
+		foreach ( array( 'strain', 'edible' ) as $type ) {
+			$row = array(
+				'name'       => 'Usage ' . $type,
+				'short_code' => 'Link-8',
+				'psilocybin' => 1000,
+			);
+			$this->assertSame( 1, $wpdb->insert( ADC_DB::table( $type . 's' ), $row ) );
+		}
+		$key = 'adc_code_opens_strain_link-8';
+		$this->assertFalse( get_option( $key ) );
+		$this->assertSame( 'strain', ADC_QR_Scan::lookup( 'LINK-8' )['type'] );
+		$this->assertFalse( get_option( $key ), 'The redirect lookup must not count.' );
+		$this->assertStringContainsString( 'Link-8', $this->open_link( 't=m&code=Link-8&ref=Private' ) );
+		$this->assertSame( '1', get_option( $key ) );
+		$this->open_link( 't=m&code=Link-8' );
+		$this->open_link( 'page_id=4?code=link-8&type=trains' );
+		$this->open_link( 'type=edible&code=LINK-8&code=IGNORED' );
+		$this->assertSame( '3', get_option( $key ) );
+		$this->assertSame( '1', get_option( 'adc_code_opens_edible_link-8' ) );
+		$this->assertFalse( get_option( 'adc_qr_failure_log' ) );
+		$this->assertSame( array(), ADC_Short_Code_Usage::counts( 'strain', array( 'Link-8' ) ) );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		$start  = $wpdb->num_queries;
+		$counts = ADC_Short_Code_Usage::counts( 'strain', array( 'Link-8', 'UNUSED' ) );
+		$this->assertSame( $start + 1, $wpdb->num_queries );
+		$this->assertSame(
+			array(
+				'Link-8' => 3,
+				'UNUSED' => 0,
+			),
+			$counts
+		);
+		$this->assertSame( 'no', $wpdb->get_var( $wpdb->prepare( "SELECT autoload FROM $wpdb->options WHERE option_name = %s", $key ) ) );
+	}
+
+	/** A competing first open and a stale options cache must not lose increments. */
+	public function test_imp008_competing_first_open(): void {
+		$key     = 'adc_code_opens_strain_race-8';
+		$ran     = false;
+		$compete = static function ( $sql ) use ( $key, &$ran ) {
+			if ( ! $ran && str_starts_with( $sql, 'INSERT ' ) && str_contains( $sql, $key ) ) {
+				$ran = true;
+				ADC_Short_Code_Usage::record( 'strain', 'RACE-8' );
+			}
+			return $sql;
+		};
+		add_filter( 'query', $compete );
+		try {
+			ADC_Short_Code_Usage::record( 'strain', 'Race-8' );
+		} finally {
+			remove_filter( 'query', $compete );
+		}
+		$this->assertTrue( $ran );
+		$this->assertSame( '2', get_option( $key ) );
+		wp_cache_set( $key, '1', 'options' );
+		ADC_Short_Code_Usage::record( 'strain', 'race-8' );
+		$this->assertSame( '3', get_option( $key ) );
+	}
+
+	/** Only a real front-end GET for a usable active selection qualifies. */
+	public function test_imp008_skip_non_opens(): void {
+		global $wp_query, $wpdb;
+		$id = ADC_Edibles::create(
+			array(
+				'name'       => 'Test direct link',
+				'short_code' => 'Link-E',
+				'psilocybin' => 1000,
+			)
+		);
+		$this->assertIsInt( $id );
+		$link = 't=e&code=Link-E';
+		foreach ( array(
+			'',
+			'code=Link-E',
+			't=m&code=Link-E',
+			'code=Unknown&t=e',
+			'code=%40Private&t=e',
+			'error=not_found&' . $link,
+			'd=t_s~pb_100&' . $link,
+			'data=psilocin:100&' . $link,
+		) as $query ) {
+			$this->open_link( $query );
+		}
+		$this->open_link( $link, 'POST' );
+		$this->open_link( $link, 'HEAD' );
+		$this->open_link( $link, 'GET', '[dosage_calculator show_edibles="false"]' );
+		$this->open_link( '', 'GET', '[dosage_calculator default_edible="Link-E"]' );
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Save test globals for exact restoration.
+		$original = array( $_SERVER, $wp_query->query_vars, $wp_query->is_feed, $wp_query->is_preview );
+		try {
+			$_SERVER['HTTP_SEC_PURPOSE'] = 'prefetch;prerender';
+			$this->open_link( $link );
+			unset( $_SERVER['HTTP_SEC_PURPOSE'] );
+			$_SERVER['HTTP_PURPOSE'] = 'prefetch';
+			$this->open_link( $link );
+			unset( $_SERVER['HTTP_PURPOSE'] );
+			$_SERVER['HTTP_X_MOZ'] = 'prefetch';
+			$this->open_link( $link );
+			unset( $_SERVER['HTTP_X_MOZ'] );
+			$wp_query->is_feed = true;
+			$this->open_link( $link );
+			$wp_query->is_feed    = false;
+			$wp_query->is_preview = true;
+			$this->open_link( $link );
+			$wp_query->is_preview = false;
+			set_query_var( 'adc_preview', 1 );
+			$this->open_link( $link );
+		} finally {
+			list( $_SERVER, $wp_query->query_vars, $wp_query->is_feed, $wp_query->is_preview ) = $original;
+		}
+		$this->assertNotWPError( ADC_Edibles::update( $id, array( 'is_active' => 0 ) ) );
+		$this->open_link( $link );
+		$this->assertSame( '0', $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $wpdb->options WHERE option_name LIKE %s", $wpdb->esc_like( 'adc_code_opens_' ) . '%' ) ) );
 	}
 
 	/** Use the same acceptance data as the browser scanner. */

@@ -34,11 +34,16 @@ class ADC_Activator {
 			return;
 		}
 
-		// Clear built-in template cache so the parser re-runs on next page load.
-		// Uses a LIKE query because the key is version-keyed: adc_builtin_tpls_{md5(version)}.
+		// Clear cached templates for all versions. Match the transient prefixes
+		// literally so a code like ADC-BUILTIN-TPLS keeps its open count.
 		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '%adc_builtin_tpls%'" );
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM $wpdb->options WHERE option_name LIKE %s OR option_name LIKE %s",
+				$wpdb->esc_like( '_transient_adc_builtin_tpls_' ) . '%',
+				$wpdb->esc_like( '_transient_timeout_adc_builtin_tpls_' ) . '%'
+			)
+		);
 
 		// Store activation time for diagnostics
 		update_option( 'adc_activated_at', current_time( 'mysql' ) );

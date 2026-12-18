@@ -1,5 +1,12 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.26.4 — 2026-12-18
+
+- Show successful short code opens in Strains and Edibles and sort by most
+  opens. Totals include repeat visits and reloads from installation onward.
+  (IMP-008)
+- Keep the Edibles `mcg/piece` heading aligned with its values on tablets.
+
 ## 2.26.3 — 2026-12-18
 
 ### Catalog and submissions

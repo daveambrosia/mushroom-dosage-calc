@@ -76,7 +76,9 @@ jobs:
           cp tests/browser/offline.php "$site/wp-content/mu-plugins/"
           wp --path="$site" db create
           url=http://127.0.0.1:8080
-          wp --path="$site" core install --url="$url" --title=Tests --admin_user=runner --admin_password="$(openssl rand -hex 24)" --admin_email=test@example.org --skip-email
+          admin_password=$(openssl rand -hex 24)
+          echo "::add-mask::$admin_password"
+          wp --path="$site" core install --url="$url" --title=Tests --admin_user=runner --admin_password="$admin_password" --admin_email=test@example.org --skip-email
           OUTPUT_DIR="$RUNNER_TEMP" bash build-zip.sh --no-stamp
           unzip -q "$RUNNER_TEMP"/ambrosia-dosage-calculator-v*.zip -d "$site/wp-content/plugins"
           bash tests/packaging/manifest.sh "$site/wp-content/plugins/ambrosia-dosage-calculator"
@@ -89,7 +91,7 @@ jobs:
             wp --path="$site" config set WP_DEBUG "$debug" --raw
             bash tests/packaging/smoke.sh "$url" "$id" "$maker" "$debug"
           done
-          ADC_TEST_URL="$url/?page_id=$id" npm run test:browser
+          ADC_TEST_URL="$url/?page_id=$id" ADC_TEST_ADMIN_PASSWORD="$admin_password" npm run test:browser
 
   js:
     name: JS tests + build drift

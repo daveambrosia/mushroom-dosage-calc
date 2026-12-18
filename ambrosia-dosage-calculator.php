@@ -3,7 +3,7 @@
  * Plugin Name: Ambrosia Dosage Calculator
  * Plugin URI: https://ambrosia.church/calculator
  * Description: Psilocybin dosage calculator with strain & edible management, QR codes, and customizable templates.
- * Version: 2.26.3
+ * Version: 2.26.4
  * Author: Church of Ambrosia
  * Author URI: https://ambrosia.church
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'ADC_VERSION', '2.26.3' );
+define( 'ADC_VERSION', '2.26.4' );
 define( 'ADC_DB_VERSION', '2.1.0' );
 define( 'ADC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ADC_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -107,6 +107,7 @@ class Ambrosia_Dosage_Calculator {
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-rest-api.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-shortcode.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-qr-failure-log.php';
+		require_once ADC_PLUGIN_DIR . 'includes/class-adc-short-code-usage.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-qr-scan.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-qr-handler.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-maker-qr-shortcode.php';
@@ -125,6 +126,7 @@ class Ambrosia_Dosage_Calculator {
 
 		if ( is_admin() ) {
 			require_once ADC_PLUGIN_DIR . 'admin/class-adc-template-builder.php';
+			require_once ADC_PLUGIN_DIR . 'admin/class-adc-admin-code-usage.php';
 			require_once ADC_PLUGIN_DIR . 'admin/class-adc-admin-strains.php';
 			require_once ADC_PLUGIN_DIR . 'admin/class-adc-admin-edibles.php';
 			require_once ADC_PLUGIN_DIR . 'admin/class-adc-admin-settings.php';
@@ -738,7 +740,7 @@ window.addEventListener('resize', function() {
 	 * @return void
 	 */
 	public function add_frontend_security_headers() {
-		// Scope to requests that actually involve the calculator. send_headers
+		// Scope to requests that actually involve the calculator. template_redirect
 		// fires on every front-end request, and these headers used to be set
 		// site-wide (despite the old comment claiming otherwise), silently
 		// breaking any page the site intentionally embeds cross-origin.
@@ -747,12 +749,16 @@ window.addEventListener('resize', function() {
 		}
 		if ( ! get_query_var( 'adc_code' ) && ! get_query_var( 'adc_preview' ) ) {
 			global $post;
-			$has_calc = is_a( $post, 'WP_Post' ) && (
-				has_shortcode( $post->post_content, 'dosage_calculator' ) ||
-				has_shortcode( $post->post_content, ADC_Maker_QR_Shortcode::TAG ) ||
-				has_shortcode( $post->post_content, ADC_Maker_QR_Shortcode::LEGACY_TAG )
-			);
-			if ( ! $has_calc ) {
+			if ( ! is_a( $post, 'WP_Post' ) ) {
+				return;
+			}
+			if ( has_shortcode( $post->post_content, 'dosage_calculator' ) ) {
+				// A cached landing would bypass both current visibility and the open counter.
+				if ( ADC_QR_Scan::is_code_link() ) {
+					nocache_headers();
+				}
+			} elseif ( ! has_shortcode( $post->post_content, ADC_Maker_QR_Shortcode::TAG ) &&
+				! has_shortcode( $post->post_content, ADC_Maker_QR_Shortcode::LEGACY_TAG ) ) {
 				return;
 			}
 		}

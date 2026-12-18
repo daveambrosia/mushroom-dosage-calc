@@ -118,6 +118,9 @@ class ADC_Shortcode {
 
 		// A typed catalog code is not a maker submission, even when type=edible.
 		list( $qr_product, $legacy_data ) = ADC_QR_Scan::calculator_request();
+		if ( $qr_product && '' !== $qr_product['code'] && ( 'edible' === $qr_product['type'] ? $atts['show_edibles'] : $atts['show_mushrooms'] ) ) {
+			ADC_QR_Scan::opened( $qr_product );
+		}
 
 		// Categories loaded server-side (small payload); strains/edibles lazy-loaded via REST
 		$categories = ADC_Strains::get_categories_with_counts();

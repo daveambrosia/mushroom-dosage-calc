@@ -2,7 +2,7 @@
 
 ## Setup
 
-This guide covers plugin 2.26.3 and database schema 2.1.0.
+This guide covers plugin 2.26.4 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3 and Node.js 22 as in CI, with Composer 2 and npm. Run from the
@@ -201,6 +201,27 @@ If an active strain shares the matching edible's code, the message shows
 the code and directs the visitor to Edibles. That response omits the
 standalone `short_code` field to avoid suggesting a link to the strain.
 
+### Short code opens
+
+In wp-admin, **Strains** and **Edibles** show totals by short code. Choose
+**Sort by most opens** to rank products. Counts start when the feature is
+installed, with no historical backfill. Repeat visits and reloads count,
+so totals cannot identify unique visitors or physical QR scans.
+
+A front-end GET counts when the calculator renders an active product in
+an enabled panel, either after a 302 or via a direct typed code link.
+The redirect itself, catalog lookups, unknown or inactive codes, compact
+and legacy payloads, previews, feeds, 404s, marked prefetches and prerenders
+are excluded. Requests from wp-admin, REST, AJAX, cron and WP-CLI are excluded too.
+Typed links on detected calculator pages get no-cache headers. Full-page
+caches that bypass WordPress can still cause undercounts.
+
+Each site stores only an integer in a non-autoloaded option named
+`adc_code_opens_{strain|edible}_{lowercase_code}`. Reusing a code in the
+same catalog carries its total forward regardless of case. The counter
+stores no raw URLs or personal data and is independent of legacy submission
+counts and the QR failure log.
+
 ### Pending submissions
 
 Under the catalog lock, `ADC_Submissions::create()` checks the catalog first,
@@ -341,6 +362,12 @@ id=$(wp --path="${site:?}" eval-file "$PWD/tests/browser/setup.php")
 export ADC_TEST_URL="${url:?}/?page_id=$id"
 npm run test:shared
 ```
+
+To include the short code admin checks, set `ADC_TEST_ADMIN_PASSWORD` to
+the disposable site's generated password and `ADC_TEST_ADMIN_USER` to
+its synthetic administrator (default `runner`). These cases require a
+loopback URL and run the visitor and administrator in separate contexts.
+CI supplies the temporary login. Never use a real account for this check.
 
 - `npm run test:browser` runs installed Chrome headlessly.
 - `npm run test:shared -- --project=desktop -g "weight"` runs one case via

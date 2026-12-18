@@ -49,33 +49,25 @@ class ADC_Admin_Strains {
 	 * Strains list page
 	 */
 	public function render_strains() {
-		$strains = ADC_Strains::get_all(
-			array(
-				'active_only' => false,
-				'orderby'     => 'name',
-			)
-		);
-
+		$strains = ADC_Admin_Code_Usage::products( 'strain' );
 		?>
 		<div class="wrap adc-admin">
 			<h1>
 				Strains
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-add-strain' ) ); ?>" class="page-title-action">Add New</a>
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-import' ) ); ?>" class="page-title-action">Import CSV</a>
-				<?php if ( current_user_can( 'manage_options' ) ) : ?>
-					<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export CSV</a>
-					<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export JSON</a>
-				<?php endif; ?>
+				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export CSV</a>
+				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export JSON</a>
 			</h1>
-			
+			<?php ADC_Admin_Code_Usage::render_controls( 'dosage-calculator-strains' ); ?>
 			<table class="wp-list-table widefat fixed striped">
 				<thead>
 					<tr>
 						<th style="width: 25%;">Name</th>
-						<th>Short Code</th>
+						<th scope="col" class="adc-code-column">Short Code</th>
 						<th>Category</th>
 						<th>Psilocybin</th>
-						<th>Psilocin</th>
+						<th class="adc-psilocin">Psilocin</th>
 						<th>Total</th>
 						<th>Status</th>
 						<th>Actions</th>
@@ -91,7 +83,7 @@ class ADC_Admin_Strains {
 							?>
 							<tr>
 								<td data-label="Name"><strong><?php echo esc_html( $strain['name'] ); ?></strong></td>
-								<td data-label="Code"><span class="adc-mobile-label">Code: </span><code><?php echo esc_html( $strain['short_code'] ); ?></code></td>
+								<?php ADC_Admin_Code_Usage::render_cell( $strain ); ?>
 								<td data-label="Category"><span class="adc-mobile-label">Category: </span><?php echo esc_html( $strain['category'] ); ?></td>
 								<td data-label="Psilocybin"><span class="adc-mobile-label">Psilocybin: </span><?php echo number_format( $strain['psilocybin'] ); ?></td>
 								<td data-label="Psilocin"><span class="adc-mobile-label">Psilocin: </span><?php echo number_format( $strain['psilocin'] ); ?></td>

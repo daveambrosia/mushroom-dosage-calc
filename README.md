@@ -119,6 +119,9 @@ Everything is under **Dosage Calc** in the WordPress admin menu.
   short code (auto-generated: `ZD-GOL-001` for strains, `ZD-E-GUM-005` for edibles) used by QR codes and the
   `default_strain` / `default_edible` attributes. Mushroom potency is entered in
   micrograms per gram; edible potency is entered per piece.
+  The number under each short code counts successful link opens, including
+  repeat visits and reloads. Choose **Sort by most opens** to see the most
+  frequently opened codes first. Counts start when you install 2.26.4.
 - **Taxonomies**: strain categories and edible product types. Each product type carries
   the **unit name** shown in results (gummies, capsules, packets, bars, cups, droppers).
 - **Template Builder**: create custom visual templates, usable by slug in the `template`

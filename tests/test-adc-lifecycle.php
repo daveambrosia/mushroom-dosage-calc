@@ -131,6 +131,27 @@ class Test_ADC_Lifecycle extends WP_UnitTestCase {
 		$this->assert_installed();
 	}
 
+	/** IMP-008. Hyphens in valid short codes used to match SQL template cache wildcards. */
+	public function test_imp008_activation_preserves_code_totals_while_clearing_template_cache(): void {
+		global $wpdb;
+		$key       = 'adc_code_opens_strain_adc-builtin-tpls';
+		$transient = 'adc_builtin_tpls_' . md5( 'example' );
+		$cache     = '_transient_' . $transient;
+		$timeout   = '_transient_timeout_' . $transient;
+		foreach ( array( $key, $cache, $timeout ) as $option ) {
+			$this->options[ $option ] = get_option( $option );
+			delete_option( $option );
+		}
+		ADC_Short_Code_Usage::record( 'strain', 'ADC-BUILTIN-TPLS' );
+		set_transient( $transient, array( 'example' ), DAY_IN_SECONDS );
+		$read = static function () use ( $wpdb, $key, $cache, $timeout ) {
+			return $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM $wpdb->options WHERE option_name IN (%s,%s,%s)", $key, $cache, $timeout ) );
+		};
+		$this->assertCount( 3, $read() );
+		ADC_Activator::activate();
+		$this->assertSame( array( $key ), $read() );
+	}
+
 	/**
 	 * The update gate must throttle failed attempts without permanently skipping recovery.
 	 */

@@ -10,6 +10,13 @@ defined( 'ABSPATH' ) || exit;
 /** Resolve printed codes and classify rejected maker links on the server. */
 final class ADC_QR_Scan {
 
+	/** Exclude requests that cannot be a public calculator visit. */
+	private static function is_frontend_get(): bool {
+		$method = sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		return 'GET' === $method && ! is_admin() && ! wp_doing_ajax() && ! wp_doing_cron()
+			&& ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) && ! is_preview() && ! is_feed() && ! get_query_var( 'adc_preview' );
+	}
+
 	/**
 	 * Count only front-end link opens. A diagnostic must not affect quotas,
 	 * submissions, redirects or the visibility of an inactive product.
@@ -18,12 +25,34 @@ final class ADC_QR_Scan {
 	 * @param string $code   Short code if the link contained one.
 	 */
 	public static function failed( $reason, $code = '' ): void {
-		$method = sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-		if ( 'GET' !== $method || is_admin() || wp_doing_ajax() || wp_doing_cron()
-			|| ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || is_preview() || is_feed() || get_query_var( 'adc_preview' ) ) {
+		if ( self::is_frontend_get() ) {
+			ADC_QR_Failure_Log::record( $reason, $code );
+		}
+	}
+
+	/**
+	 * Count the final calculator render only. The intermediate 302 and
+	 * ordinary catalog lookups must never increment the same counter.
+	 *
+	 * @param array $product Active selection resolved by calculator_request().
+	 */
+	public static function opened( array $product ): void {
+		if ( ! self::is_frontend_get() || is_404() || is_customize_preview() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
 			return;
 		}
-		ADC_QR_Failure_Log::record( $reason, $code );
+		$purpose = sanitize_text_field( wp_unslash( $_SERVER['HTTP_SEC_PURPOSE'] ?? '' ) ) . ' '
+			. sanitize_text_field( wp_unslash( $_SERVER['HTTP_PURPOSE'] ?? '' ) ) . ' '
+			. sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_MOZ'] ?? '' ) );
+		if ( ! preg_match( '/\b(prefetch|prerender)\b/i', $purpose ) ) {
+			ADC_Short_Code_Usage::record( $product['type'], $product['code'] );
+		}
+	}
+
+	/** Identify typed links before the theme sends output, without a second database lookup. */
+	public static function is_code_link(): bool {
+		$params = self::query();
+		return isset( $params['code'] ) && ( isset( $params['type'] ) || isset( $params['t'] ) )
+			&& ! isset( $params['d'] ) && ! isset( $params['data'] );
 	}
 
 	/**

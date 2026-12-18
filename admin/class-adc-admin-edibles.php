@@ -49,30 +49,22 @@ class ADC_Admin_Edibles {
 	 * Edibles list page
 	 */
 	public function render_edibles() {
-		$edibles = ADC_Edibles::get_all(
-			array(
-				'active_only' => false,
-				'orderby'     => 'name',
-			)
-		);
-
+		$edibles = ADC_Admin_Code_Usage::products( 'edible' );
 		?>
 		<div class="wrap adc-admin">
 			<h1>
 				Edibles
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-add-edible' ) ); ?>" class="page-title-action">Add New</a>
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-import' ) ); ?>" class="page-title-action">Import CSV</a>
-				<?php if ( current_user_can( 'manage_options' ) ) : ?>
-					<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export CSV</a>
-					<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export JSON</a>
-				<?php endif; ?>
+				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export CSV</a>
+				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export JSON</a>
 			</h1>
-			
+			<?php ADC_Admin_Code_Usage::render_controls( 'dosage-calculator-edibles' ); ?>
 			<table class="wp-list-table widefat fixed striped">
 				<thead>
 					<tr>
 						<th style="width: 25%;">Name</th>
-						<th>Short Code</th>
+						<th scope="col" class="adc-code-column">Short Code</th>
 						<th>Brand</th>
 						<th>Type</th>
 						<th>mcg/piece</th>
@@ -94,7 +86,7 @@ class ADC_Admin_Edibles {
 							?>
 							<tr>
 								<td data-label="Name"><strong><?php echo esc_html( $edible['name'] ); ?></strong></td>
-								<td data-label="Code"><span class="adc-mobile-label">Code: </span><code><?php echo esc_html( $edible['short_code'] ); ?></code></td>
+								<?php ADC_Admin_Code_Usage::render_cell( $edible ); ?>
 								<td data-label="Brand"><span class="adc-mobile-label">Brand: </span><?php echo esc_html( $edible['brand'] ?: '-' ); ?></td>
 								<td data-label="Type"><span class="adc-mobile-label">Type: </span><?php echo esc_html( ucfirst( $edible['product_type'] ) ); ?></td>
 								<td data-label="mcg/piece"><span class="adc-mobile-label">mcg/piece: </span><?php echo number_format( $mcg_per_piece ); ?></td>

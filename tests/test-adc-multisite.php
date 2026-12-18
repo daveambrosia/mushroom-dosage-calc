@@ -111,6 +111,27 @@ class Test_ADC_Multisite extends WP_UnitTestCase {
 		$this->assertSame( 'Site A', ADC_Strains::get_by_code( 'MS-TEST' )['name'] );
 	}
 
+	/** IMP-008. Successful opens of the same product code stay on their own site. */
+	public function test_short_code_usage_follows_site_switch_and_restore(): void {
+		$admin  = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		$site_b = self::factory()->blog->create( array( 'user_id' => $admin ) );
+		wp_set_current_user( $admin );
+		$codes = array( 'MS-OPEN' );
+		ADC_Short_Code_Usage::record( 'strain', 'MS-OPEN' );
+		$this->assertSame( 1, ADC_Short_Code_Usage::counts( 'strain', $codes )['MS-OPEN'] );
+
+		switch_to_blog( $site_b );
+		try {
+			$this->assertSame( 0, ADC_Short_Code_Usage::counts( 'strain', $codes )['MS-OPEN'] );
+			ADC_Short_Code_Usage::record( 'strain', 'MS-OPEN' );
+			ADC_Short_Code_Usage::record( 'strain', 'MS-OPEN' );
+			$this->assertSame( 2, ADC_Short_Code_Usage::counts( 'strain', $codes )['MS-OPEN'] );
+		} finally {
+			restore_current_blog();
+		}
+		$this->assertSame( 1, ADC_Short_Code_Usage::counts( 'strain', $codes )['MS-OPEN'] );
+	}
+
 	/** A code at one site can have a different status and count at another. */
 	public function test_qr_failure_groups_follow_current_site(): void {
 		$site_b = self::factory()->blog->create();

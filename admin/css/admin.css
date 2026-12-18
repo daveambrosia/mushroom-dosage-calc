@@ -238,6 +238,17 @@
 	padding: 2px 6px;
 }
 
+.adc-admin .adc-code-column {
+	width: 8em;
+	min-width: 7em;
+	overflow-wrap: anywhere;
+}
+
+.adc-admin .adc-code-opens {
+	display: block;
+	font-variant-numeric: tabular-nums;
+}
+
 .adc-admin .wp-list-table .no-items td {
 	color: #646970;
 	font-style: italic;
@@ -951,9 +962,9 @@
 		-webkit-overflow-scrolling: touch;
 	}
 
-	/* Hide less-critical columns on tablets */
+	/* Only the strain list has this column. Edibles need their mcg/piece header. */
 	.adc-admin .wp-list-table td[data-label="Psilocin"],
-	.adc-admin .wp-list-table th:nth-child(5) {
+	.adc-admin .wp-list-table th.adc-psilocin {
 		display: none;
 	}
 }
