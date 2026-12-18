@@ -27,6 +27,25 @@ test('BUG-010 calculator reset retains an opt-out until deliberate opt-in', asyn
     await expect(page.locator('#adc-weight')).toHaveValue('220');
 });
 
+test('BUG-027 calculator shows the existing code and preserves the rejected draft', async ({ page }) => {
+    await page.route(/submit/i, route => route.fulfill({
+        status: 409,
+        json: { code: 'duplicate_product', message: 'This product already exists. Use short code TEST-001.' },
+    }));
+    await page.locator('[data-action="open-strain-modal"]').click();
+    await page.locator('#adc-modal-strain-name').fill('Sample');
+    await page.locator('#adc-modal-psilocybin').fill('5000');
+    await page.locator('#adc-strain-modal [data-action="submit-strain"]').click();
+    await page.locator('#adc-submit-name').fill('Fixture');
+    await page.locator('#adc-submit-email').fill('fixture@example.org');
+    await page.locator('#adc-submit-btn').click();
+    await expect(page.locator('#adc-dialog-message')).toContainText('TEST-001');
+    await page.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(page.locator('#adc-submit-btn')).toBeEnabled();
+    await page.locator('#adc-submit-modal').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.locator('#adc-modal-strain-name')).toHaveValue('Sample');
+});
+
 for (const type of ['strain', 'edible']) {
     test('BUG-019 nested submit traps focus and returns to ' + type + ' draft', async ({ page }) => {
         const requests = [];
@@ -49,6 +68,7 @@ for (const type of ['strain', 'edible']) {
             await open.click();
             await expect(editor.locator('.adc-modal-close')).toBeFocused();
             await name.fill('Private fixture');
+            await page.locator('#adc-modal-' + type + '-batch').fill(' Lot 42 ');
             await page.locator('#adc-modal-' + (type === 'edible' ? 'edible-' : '') + 'psilocybin').fill('10000');
             if (type === 'edible') await page.locator('#adc-modal-edible-pieces').fill('10');
             await trigger.click();
@@ -69,6 +89,7 @@ for (const type of ['strain', 'edible']) {
                 await send.click();
                 await page.getByRole('button', { name: 'OK', exact: true }).click();
                 expect(requests).toHaveLength(1);
+                expect(requests[0].data.batch_number).toBe('Lot 42');
                 expect(requests[0].data.psilocybin).toBe(type === 'strain' ? 10000 : 1000);
             }
             await expect(overlay).toBeHidden();

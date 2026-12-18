@@ -20,24 +20,16 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class ADC_HTTP_Cache {
 
-	/**
-	 * Public routes that should receive caching headers.
-	 * Patterns are matched against the REST route attribute.
-	 */
-	private const CACHEABLE_ROUTES = array(
-		'/adc/v1/strains',
-		'/adc/v1/edibles',
+	/** Reference data can be reused without revalidating for five minutes. */
+	private const REFERENCE_ROUTES = array(
 		'/adc/v1/categories',
 		'/adc/v1/product-types',
 		'/adc/v1/compounds',
 		'/adc/v1/settings',
-		'/adc/v1/lookup/(?P<code>[a-zA-Z0-9-]+)',
-		'/adc/v1/strains/(?P<code>[a-zA-Z0-9-]+)',
-		'/adc/v1/edibles/(?P<code>[a-zA-Z0-9-]+)',
 	);
 
-	/** Browser cache lifetime in seconds (5 minutes). */
-	private const MAX_AGE = 300;
+	/** Product lists, individual products and cross-catalog lookups. */
+	private const CATALOG_ROUTE = '#^/adc/v1/(?:(?:strains|edibles)(?:/[^/]+)?|lookup/[^/]+)$#i';
 
 	/**
 	 * Register the rest_post_dispatch filter.
@@ -72,9 +64,18 @@ class ADC_HTTP_Cache {
 			return $response;
 		}
 
-		// Match the request route against our cacheable list.
-		$route = $request->get_route();
-		if ( ! self::is_cacheable_route( $route ) ) {
+		$route = untrailingslashit( $request->get_route() );
+		if ( preg_match( self::CATALOG_ROUTE, $route ) ) {
+			// The same URL can return an inactive product to an administrator.
+			if ( ADC_REST_API::admin_permission_check() ) {
+				$response->header( 'Cache-Control', 'private, no-store' );
+				return $response;
+			}
+			// A product can be deactivated at any time. Revalidate before reuse.
+			$cache_control = 'public, max-age=0, must-revalidate';
+		} elseif ( in_array( $route, self::REFERENCE_ROUTES, true ) ) {
+			$cache_control = 'public, max-age=300';
+		} else {
 			return $response;
 		}
 
@@ -82,7 +83,7 @@ class ADC_HTTP_Cache {
 		$etag = self::generate_etag( $response );
 
 		// Set caching headers.
-		$response->header( 'Cache-Control', 'public, max-age=' . self::MAX_AGE );
+		$response->header( 'Cache-Control', $cache_control );
 		$response->header( 'ETag', $etag );
 
 		// Handle conditional request (If-None-Match).
@@ -99,30 +100,13 @@ class ADC_HTTP_Cache {
 
 			if ( in_array( $server_etag, $client_etags, true ) || in_array( '*', $client_etags, true ) ) {
 				$not_modified = new WP_REST_Response( null, 304 );
-				$not_modified->header( 'Cache-Control', 'public, max-age=' . self::MAX_AGE );
+				$not_modified->header( 'Cache-Control', $cache_control );
 				$not_modified->header( 'ETag', $etag );
 				return $not_modified;
 			}
 		}
 
 		return $response;
-	}
-
-	/**
-	 * Check whether a route matches one of the cacheable patterns.
-	 *
-	 * @param string $route REST API route path.
-	 * @return bool True if the route is cacheable.
-	 */
-	private static function is_cacheable_route( string $route ): bool {
-		foreach ( self::CACHEABLE_ROUTES as $pattern ) {
-			// Build a full regex from the WordPress-style route pattern.
-			$regex = '#^' . preg_replace( '/\(\?P<[^>]+>[^)]+\)/', '[^/]+', $pattern ) . '$#';
-			if ( preg_match( $regex, $route ) ) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	/**

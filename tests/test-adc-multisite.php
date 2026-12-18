@@ -64,14 +64,19 @@ class Test_ADC_Multisite extends WP_UnitTestCase {
 	 */
 	public function test_model_reads_and_writes_follow_nested_switches_and_restores(): void {
 		global $wpdb;
-		$site_a  = get_current_blog_id();
-		$site_b  = self::factory()->blog->create();
-		$table_a = $wpdb->prefix . 'adc_strains';
-		$table_b = $wpdb->get_blog_prefix( $site_b ) . 'adc_strains';
+		$site_a    = get_current_blog_id();
+		$site_b    = self::factory()->blog->create();
+		$table_a   = $wpdb->prefix . 'adc_strains';
+		$table_b   = $wpdb->get_blog_prefix( $site_b ) . 'adc_strains';
+		$edibles_a = $wpdb->prefix . 'adc_edibles';
+		$edibles_b = $wpdb->get_blog_prefix( $site_b ) . 'adc_edibles';
 
-		// Only the primary site has the plugin tables from bootstrap.
+		// Both tables participate in short-code validation. Only the primary
+		// site has a complete catalog from the bootstrap.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Temporary site fixture.
 		$wpdb->query( "CREATE TEMPORARY TABLE `$table_b` LIKE `$table_a`" );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Temporary site fixture.
+		$wpdb->query( "CREATE TEMPORARY TABLE `$edibles_b` LIKE `$edibles_a`" );
 		$record = array(
 			'short_code' => 'MS-TEST',
 			'name'       => 'Site A',
@@ -83,6 +88,7 @@ class Test_ADC_Multisite extends WP_UnitTestCase {
 		switch_to_blog( $site_b );
 		try {
 			$this->assertSame( $table_b, ADC_DB::table( 'strains' ) );
+			$this->assertSame( $edibles_b, ADC_DB::table( 'edibles' ) );
 			$row = ADC_Strains::get_by_code( 'MS-TEST' );
 			$this->assertSame( 'Site B', $row['name'] );
 			$this->assertNotWPError( ADC_Strains::update( $row['id'], array( 'name' => 'Updated B' ) ) );
@@ -97,8 +103,31 @@ class Test_ADC_Multisite extends WP_UnitTestCase {
 			restore_current_blog();
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Drop only the temporary table.
 			$wpdb->query( "DROP TEMPORARY TABLE IF EXISTS `$table_b`" );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Drop only the temporary table.
+			$wpdb->query( "DROP TEMPORARY TABLE IF EXISTS `$edibles_b`" );
 		}
 		$this->assertSame( $table_a, ADC_DB::table( 'strains' ) );
+		$this->assertSame( $edibles_a, ADC_DB::table( 'edibles' ) );
 		$this->assertSame( 'Site A', ADC_Strains::get_by_code( 'MS-TEST' )['name'] );
+	}
+
+	/** A code at one site can have a different status and count at another. */
+	public function test_qr_failure_groups_follow_current_site(): void {
+		$site_b = self::factory()->blog->create();
+		ADC_QR_Failure_Log::record( 'inactive', 'MS-LOG' );
+		$first = get_option( 'adc_qr_failure_log' );
+		$this->assertSame( 'inactive', $first[0]['reason'] );
+		switch_to_blog( $site_b );
+		try {
+			$this->assertFalse( get_option( 'adc_qr_failure_log' ) );
+			ADC_QR_Failure_Log::record( 'missing', 'MS-LOG' );
+			ADC_QR_Failure_Log::record( 'missing', 'MS-LOG' );
+			$second = get_option( 'adc_qr_failure_log' );
+			$this->assertSame( 'missing', $second[0]['reason'] );
+			$this->assertSame( 2, $second[0]['count'] );
+		} finally {
+			restore_current_blog();
+		}
+		$this->assertSame( $first, get_option( 'adc_qr_failure_log' ) );
 	}
 }

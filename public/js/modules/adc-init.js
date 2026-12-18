@@ -25,19 +25,31 @@
 		cacheElements();
 		loadPreferences();
 		loadLevelCollapseState();
-		const params = new URLSearchParams( window.location.search );
-		const missingCode = params.get( 'error' ) === 'not_found' && params.has( 'code' );
+		const link = new URL( window.location.href );
+		const params = link.searchParams;
+		// Some older printed links have a second question mark after page_id.
+		const oldPage = params.get( 'page_id' )?.match( /^(\d+)\?code=(.*)$/ );
+		if ( oldPage && ! params.has( 'code' ) && state.config.qrProduct ) {
+			params.set( 'page_id', oldPage[1] );
+			params.set( 'code', oldPage[2] );
+			history.replaceState( history.state, document.title, link.href );
+		}
+		const typed = params.has( 'code' ) && ! params.has( 'd' ) && ! params.has( 'data' ) ? state.config.qrProduct : null;
+		const missingCode = (params.get( 'error' ) === 'not_found' && params.has( 'code' )) || typed?.code === '';
 		if ( missingCode ) {
+			if ( typed?.type ) {
+				state.activeTab = typed.type === 'edible' ? 'edibles' : 'mushrooms';
+			}
 			showMissingProduct();
 		} else {
 			// Apply admin-configured defaults if no saved preference exists (JS-005 fix).
 			if ( ! state.strainId && state.config.defaultStrain ) {
-				state.strainId = state.config.defaultStrain;
+				state.strainId = catalogProductId( state.config.defaultStrain );
 			}
 			if ( ! state.edibleId && state.config.defaultEdible ) {
-				state.edibleId = state.config.defaultEdible;
+				state.edibleId = catalogProductId( state.config.defaultEdible );
 			}
-			parseUrlParams();
+			parseUrlParams( typed );
 		}
 		const urlTab = getTabFromUrl();
 		// Ignore links to panels omitted by the shortcode, including hash overrides.
@@ -48,8 +60,7 @@
 		} else if ( urlTab ) {
 			state.activeTab = urlTab;
 		}
-		const searchParams    = new URLSearchParams( window.location.search );
-		const typeParam       = searchParams.get( 'type' ) || searchParams.get( 't' );
+		const typeParam       = typed?.type || params.get( 'type' ) || params.get( 't' );
 		const urlSpecifiedTab = urlTab || typeParam === 'edible' || typeParam === 'strain' || typeParam === 'e' || typeParam === 'm';
 		populateStrainSelect();
 		populateEdibleSelect();

@@ -128,11 +128,11 @@ class ADC_Submissions {
 	/**
 	 * Create a new submission
 	 *
-	 * @param array $data Submission data including type, source, data, submitter_name, submitter_email, etc.
-	 * @return int|WP_Error Inserted submission ID on success, WP_Error on failure.
+	 * @param array         $data       Submission data including type, source, data, submitter_name, submitter_email, etc.
+	 * @param callable|null $allow_scan Optional check of legacy name and quota under the catalog lock.
+	 * @return int|WP_Error New submission ID, original ID for a counted repeat QR, or failure.
 	 */
-	public static function create( $data ) {
-		global $wpdb;
+	public static function create( $data, ?callable $allow_scan = null ) {
 		$table = ADC_DB::table( 'submissions' );
 
 		$defaults = array(
@@ -177,19 +177,161 @@ class ADC_Submissions {
 			'user_agent'      => sanitize_text_field( substr( $data['user_agent'] ?? '', 0, 500 ) ),
 		);
 
-		$result = $wpdb->insert( $table, $insert_data );
-
-		if ( false === $result ) {
-			error_log( '[ADC] Submission create failed: ' . $wpdb->last_error );
-			return new WP_Error( 'db_error', $wpdb->last_error );
+		// Only the server supplies scan counts, including when data arrived as JSON.
+		$payload = json_decode( (string) $insert_data['data'], true );
+		if ( is_array( $payload ) && ( 'qr_scan' === $insert_data['source'] || array_key_exists( '_adc_qr_scans', $payload ) ) ) {
+			unset( $payload['_adc_qr_scans'] );
+			if ( 'qr_scan' === $insert_data['source'] ) {
+				$payload['_adc_qr_scans'] = 1;
+			}
+			$insert_data['data'] = wp_json_encode( $payload );
+		}
+		if ( false === $insert_data['data'] ) {
+			return new WP_Error( 'invalid_data', 'Could not encode submission data.', array( 'status' => 400 ) );
 		}
 
-		$id = $wpdb->insert_id;
+		// Compare the same per-piece values as approval, preserving the original
+		// payload. Legacy records without enough data still require manual review.
+		$product = self::normalize_manual_data( $insert_data['type'], $payload );
+		if ( $allow_scan && is_wp_error( $product ) ) {
+			return $product;
+		}
+		$inserted = false;
+		$id       = ADC_Catalog_Guard::with_lock(
+			static function () use ( $table, $insert_data, $product, $allow_scan, &$inserted ) {
+				global $wpdb;
+				if ( ! is_wp_error( $product ) ) {
+					$check = ADC_Catalog_Guard::check( $insert_data['type'], $product, null, true );
+					if ( is_wp_error( $check ) ) {
+						return $check;
+					}
+					if ( $allow_scan && ! $allow_scan() ) {
+						return new WP_Error( 'scan_not_queued', 'This scan does not qualify for automatic submission.' );
+					}
+					$pending = self::find_pending( $insert_data['type'], $product, $insert_data['source'] );
+					if ( is_wp_error( $pending ) ) {
+						return $pending;
+					}
+					if ( $pending ) {
+						if ( 'qr_scan' === $insert_data['source'] && 'qr_scan' === $pending['source'] ) {
+							return self::count_repeat_scan( $pending );
+						}
+						return new WP_Error( 'duplicate_pending', 'This product is already awaiting review.', array( 'status' => 409 ) );
+					}
+				}
+				$result = $wpdb->insert( $table, $insert_data );
+				if ( false === $result ) {
+					error_log( '[ADC] Submission create failed: ' . $wpdb->last_error );
+					return new WP_Error( 'db_error', $wpdb->last_error );
+				}
+				$inserted = true;
+				return $wpdb->insert_id;
+			},
+			// Passive QR opens have no retry button. Serialize brief bursts.
+			'qr_scan' === $insert_data['source']
+		);
 
-		// Send notification email if configured
-		self::maybe_send_notification( $id, $insert_data );
+		// Release the catalog lock before invoking mail hooks.
+		if ( $inserted ) {
+			self::maybe_send_notification( $id, $insert_data );
+		}
 
 		return $id;
+	}
+
+	/**
+	 * Find a pending match under the catalog lock. Read in batches
+	 * because the comparable fields live inside potentially large JSON payloads.
+	 *
+	 * @param string $type    Product type from the submission row.
+	 * @param array  $product Normalized incoming product.
+	 * @param string $source  Incoming submission source.
+	 * @return array|WP_Error|null Matching row, failed lookup or no match.
+	 */
+	private static function find_pending( $type, $product, $source ) {
+		global $wpdb;
+		$table    = ADC_DB::table( 'submissions' );
+		$identity = ADC_Catalog_Guard::submission_identity( $type, $product );
+		$fallback = null;
+		$cursor   = 0;
+		$limit    = 100;
+		do {
+			$count = $wpdb->query(
+				$wpdb->prepare(
+					"SELECT id, source, data FROM $table WHERE status = 'pending' AND type = %s AND id > %d
+					ORDER BY id LIMIT %d FOR UPDATE",
+					$type,
+					$cursor,
+					$limit
+				)
+			);
+			if ( false === $count || count( $wpdb->last_result ) !== $count ) {
+				return new WP_Error( 'pending_lookup_failed', 'Could not check pending submissions. Please try again.' );
+			}
+			foreach ( $wpdb->last_result as $row ) {
+				// A query filter can repeat a page. Never loop or insert on a partial read.
+				if ( ! isset( $row->id, $row->data ) || (int) $row->id <= $cursor ) {
+					return new WP_Error( 'pending_lookup_failed', 'Could not check pending submissions. Please try again.' );
+				}
+				$cursor = (int) $row->id;
+				$saved  = self::normalize_manual_data( $type, json_decode( $row->data, true ) );
+				if ( is_wp_error( $saved ) || ADC_Catalog_Guard::submission_identity( $type, $saved ) !== $identity ) {
+					continue;
+				}
+				// Historical duplicates can predate this guard. Count a scan on
+				// the oldest QR copy, even if a manual match came in first.
+				if ( 'qr_scan' !== $source || 'qr_scan' === $row->source ) {
+					return (array) $row;
+				}
+				$fallback ??= (array) $row;
+			}
+		} while ( $limit === $count );
+		return $fallback;
+	}
+
+	/**
+	 * Older QR submissions represent one scan even without a counter.
+	 *
+	 * @param array $submission Submission row with JSON data.
+	 * @return int Number of scans, or zero for other sources.
+	 */
+	public static function qr_scan_count( array $submission ): int {
+		if ( 'qr_scan' !== ( $submission['source'] ?? null ) ) {
+			return 0;
+		}
+		$count = json_decode( $submission['data'] ?? '', true )['_adc_qr_scans'] ?? null;
+		return is_int( $count ) && $count > 0 ? $count : 1;
+	}
+
+	/**
+	 * Record a repeat without storing anything from the new visitor.
+	 *
+	 * @param array $pending Matching pending QR row under the catalog lock.
+	 * @return int|WP_Error Original submission ID or storage failure.
+	 */
+	private static function count_repeat_scan( $pending ) {
+		global $wpdb;
+		$payload = json_decode( $pending['data'] );
+		$count   = self::qr_scan_count( $pending );
+		if ( ! is_object( $payload ) || PHP_INT_MAX === $count ) {
+			return new WP_Error( 'db_error', 'Could not update the stored scan count.' );
+		}
+		$payload->_adc_qr_scans = $count + 1;
+		$json                   = wp_json_encode( $payload );
+		// A moderator can still reject or delete the row between statements.
+		if ( false === $json || 1 !== $wpdb->update(
+			ADC_DB::table( 'submissions' ),
+			array( 'data' => $json ),
+			array(
+				'id'     => $pending['id'],
+				'status' => 'pending',
+				'source' => 'qr_scan',
+				'data'   => $pending['data'],
+			)
+		) ) {
+			return new WP_Error( 'db_error', 'Could not update the scan count. Please try again.' );
+		}
+		return (int) $pending['id'];
 	}
 
 	/**
@@ -314,6 +456,17 @@ class ADC_Submissions {
 	 * @return int|WP_Error New strain/edible ID on success, WP_Error on failure.
 	 */
 	public static function approve( $id, $admin_notes = '' ) {
+		return ADC_Catalog_Guard::with_lock( static fn() => self::approve_transaction( $id, $admin_notes ) );
+	}
+
+	/**
+	 * Keep the catalog lock until the approval has committed or rolled back.
+	 *
+	 * @param int    $id          Submission ID.
+	 * @param string $admin_notes Review notes.
+	 * @return int|WP_Error Product ID or approval failure.
+	 */
+	private static function approve_transaction( $id, $admin_notes ) {
 		global $wpdb;
 		$connection = (int) $wpdb->get_var( 'SELECT CONNECTION_ID()' );
 		$nested     = self::has_outer_transaction();
@@ -381,6 +534,14 @@ class ADC_Submissions {
 		$data = self::normalize_manual_data( $submission['type'], json_decode( $submission['data'], true ) );
 		if ( is_wp_error( $data ) ) {
 			return $data;
+		}
+		// Match public intake even when a legacy payload includes a classification.
+		// Keep the original data for saving and show reviewers inactive codes too.
+		$comparison = $data;
+		unset( $comparison['category'], $comparison['product_type'] );
+		$check = ADC_Catalog_Guard::check( $submission['type'], $comparison );
+		if ( is_wp_error( $check ) ) {
+			return $check;
 		}
 		$data['category'] = 'community';
 		$data['notes']    = sprintf(
@@ -507,7 +668,7 @@ class ADC_Submissions {
 	 * Bulk approve submissions
 	 *
 	 * @param array $ids Array of submission IDs to approve.
-	 * @return array Associative array with success and failed counts.
+	 * @return array Success and failure counts, plus duplicate messages keyed by submission ID when present.
 	 */
 	public static function bulk_approve( $ids ) {
 		$results = array(
@@ -516,12 +677,16 @@ class ADC_Submissions {
 		);
 
 		foreach ( $ids as $id ) {
-			$result = self::approve( intval( $id ) );
+			$id     = intval( $id );
+			$result = self::approve( $id );
 			if ( is_wp_error( $result ) ) {
 				if ( 'rollback_failed' === $result->get_error_code() ) {
 					// The connection may still hold uncommitted changes.
 					$results['failed'] = count( $ids ) - $results['success'];
 					break;
+				}
+				if ( 'duplicate_product' === $result->get_error_code() ) {
+					$results['duplicates'][ $id ] = $result->get_error_message();
 				}
 				++$results['failed'];
 			} else {

@@ -86,6 +86,39 @@ for (const problem of ['getter', 'quota', 'mixed']) {
     });
 }
 
+test('BUG-027 duplicate maker submission shows the existing code and keeps the draft local', async ({ page, baseURL }) => {
+    await page.goto(new URL('/?pagename=maker', baseURL).href);
+    page.on('dialog', dialog => dialog.accept('fixture@example.org'));
+    await page.route(/submit/i, route => route.fulfill({
+        status: 409,
+        json: { code: 'duplicate_product', message: 'This product already exists. Use short code TEST-001.' },
+    }));
+    await generate(page, 'Sample', '5000');
+    await page.locator(submit).click();
+    await expect(page.locator(feedback)).toContainText('TEST-001');
+    await expect(page.locator(submit)).toBeEnabled();
+    await expect(page.locator(saved).first()).toContainText('Local only');
+    await page.reload();
+    await expect(page.locator(saved).first()).toContainText('Local only');
+});
+
+test('BUG-031 pending maker duplicate shows only the review message and keeps the draft local', async ({ page, baseURL }) => {
+    await page.goto(new URL('/?pagename=maker', baseURL).href);
+    page.on('dialog', dialog => dialog.accept('fixture@example.org'));
+    const message = 'This product is already awaiting review.';
+    await page.route(/submit/i, route => route.fulfill({
+        status: 409,
+        json: { code: 'duplicate_pending', message, data: { status: 409 } },
+    }));
+    await generate(page, 'Sample', '5000');
+    await page.locator(submit).click();
+    await expect(page.locator(feedback)).toHaveText(message);
+    await expect(page.locator(submit)).toBeEnabled();
+    await expect(page.locator(saved).first()).toContainText('Local only');
+    await page.reload();
+    await expect(page.locator(saved).first()).toContainText('Local only');
+});
+
 test('BUG-008 an unsuccessful response cannot mark a record as submitted', async ({ page, baseURL }) => {
     await page.goto(new URL('/?pagename=maker', baseURL).href);
     page.on('dialog', dialog => dialog.accept('fixture@example.org'));

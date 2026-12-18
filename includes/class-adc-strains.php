@@ -169,8 +169,7 @@ class ADC_Strains {
 	 * Works with external object caches (Redis/Memcached) unlike direct SQL DELETE.
 	 */
 	public static function clear_cache() {
-		$version = (int) get_option( self::CACHE_VERSION_KEY, 1 );
-		update_option( self::CACHE_VERSION_KEY, $version + 1, true );
+		ADC_DB::bump_catalog_version( self::CACHE_VERSION_KEY );
 		// Also clear the categories cache since strain counts may change
 		delete_transient( 'adc_categories_with_counts' );
 		// Clear REST API transient caches (pattern-based deletion)
@@ -258,7 +257,7 @@ class ADC_Strains {
 
 		$data = self::sanitize( $data );
 
-		$validation = self::validate( $data, $existing['id'] ?? null );
+		$validation = self::validate( $data, $existing );
 		if ( is_wp_error( $validation ) ) {
 			return $validation;
 		}
@@ -277,28 +276,31 @@ class ADC_Strains {
 	 * @return int|WP_Error Insert ID on success, WP_Error on failure.
 	 */
 	public static function create( $data ) {
-		global $wpdb;
-		$table = ADC_DB::table( 'strains' );
+		return ADC_Catalog_Guard::with_lock(
+			static function () use ( $data ) {
+				global $wpdb;
+				$table = ADC_DB::table( 'strains' );
 
-		$data = self::prepare_for_save( $data );
-		if ( is_wp_error( $data ) ) {
-			return $data;
-		}
+				$data = self::prepare_for_save( $data );
+				if ( is_wp_error( $data ) ) {
+					return $data;
+				}
 
-		$result = $wpdb->insert( $table, $data );
+				$result = $wpdb->insert( $table, $data );
 
-		if ( false === $result ) {
-			error_log( '[ADC] Strain create failed: ' . $wpdb->last_error );
-			return new WP_Error( 'db_error', $wpdb->last_error );
-		}
+				if ( false === $result ) {
+					error_log( '[ADC] Strain create failed: ' . $wpdb->last_error );
+					return new WP_Error( 'db_error', $wpdb->last_error );
+				}
 
-		// Capture insert_id before clear_cache() which calls update_option() and resets $wpdb->insert_id.
-		$new_id = $wpdb->insert_id;
+				// Cache invalidation also writes to the database and resets insert_id.
+				$new_id = $wpdb->insert_id;
 
-		// Clear cache after create.
-		self::clear_cache();
+				self::clear_cache();
 
-		return $new_id;
+				return $new_id;
+			}
+		);
 	}
 
 	/**
@@ -309,31 +311,41 @@ class ADC_Strains {
 	 * @return int|WP_Error Strain ID on success, WP_Error on failure.
 	 */
 	public static function update( $id, $data ) {
-		global $wpdb;
-		$table = ADC_DB::table( 'strains' );
+		return ADC_Catalog_Guard::with_lock(
+			static function () use ( $id, $data ) {
+				global $wpdb;
+				$table = ADC_DB::table( 'strains' );
 
-		// Get existing
-		$existing = self::get( $id );
-		if ( ! $existing ) {
-			return new WP_Error( 'not_found', 'Strain not found' );
-		}
+				$existing = self::get( $id );
+				if ( ! $existing ) {
+					return new WP_Error( 'not_found', 'Strain not found' );
+				}
 
-		$data = self::prepare_for_save( $data, $existing );
-		if ( is_wp_error( $data ) ) {
-			return $data;
-		}
+				// An empty admin PATCH supplies null instead of an array of changes.
+				$data     = wp_parse_args( $data ?? array() );
+				$prepared = self::prepare_for_save( $data, $existing );
+				if ( is_wp_error( $prepared ) ) {
+					return $prepared;
+				}
 
-		$result = $wpdb->update( $table, $data, array( 'id' => $id ) );
+				// Text sanitizers convert legacy SQL NULLs to empty strings even on unrelated edits.
+				foreach ( array( 'batch_number', 'notes' ) as $field ) {
+					if ( null === $existing[ $field ] && ! array_key_exists( $field, $data ) ) {
+						unset( $prepared[ $field ] );
+					}
+				}
+				$result = $wpdb->update( $table, $prepared, array( 'id' => $id ) );
 
-		if ( false === $result ) {
-			error_log( '[ADC] Strain update failed (id=' . $id . '): ' . $wpdb->last_error );
-			return new WP_Error( 'db_error', $wpdb->last_error );
-		}
+				if ( false === $result ) {
+					error_log( '[ADC] Strain update failed (id=' . $id . '): ' . $wpdb->last_error );
+					return new WP_Error( 'db_error', $wpdb->last_error );
+				}
 
-		// Clear cache after update
-		self::clear_cache();
+				self::clear_cache();
 
-		return $id;
+				return $id;
+			}
+		);
 	}
 
 	/**
@@ -385,14 +397,11 @@ class ADC_Strains {
 	/**
 	 * Validate strain data
 	 *
-	 * @param array    $data       Strain data to validate.
-	 * @param int|null $exclude_id Strain ID to exclude from unique checks.
+	 * @param array      $data     Strain data to validate.
+	 * @param array|null $existing Original record, if editing.
 	 * @return true|WP_Error True on success, WP_Error on failure.
 	 */
-	private static function validate( $data, $exclude_id = null ) {
-		global $wpdb;
-		$table = ADC_DB::table( 'strains' );
-
+	private static function validate( $data, $existing ) {
 		// Required fields
 		if ( empty( $data['name'] ) ) {
 			return new WP_Error( 'validation_error', 'Name is required' );
@@ -411,17 +420,14 @@ class ADC_Strains {
 			return new WP_Error( 'validation_error', 'Short code may only contain letters, numbers, and dashes (max 50 characters)' );
 		}
 
-		// Check unique short code
-		$sql  = "SELECT id FROM $table WHERE short_code = %s";
-		$args = array( $data['short_code'] );
-		if ( $exclude_id ) {
-			$sql   .= ' AND id != %d';
-			$args[] = $exclude_id;
+		$check = ADC_Catalog_Guard::check( 'strain', $data, $existing['id'] ?? null );
+		if ( is_wp_error( $check ) ) {
+			return $check;
 		}
-		$existing = $wpdb->get_var( $wpdb->prepare( $sql, ...$args ) );
 
-		if ( $existing ) {
-			return new WP_Error( 'validation_error', 'Short code already exists' );
+		$check = ADC_DB::validate_short_code( 'strain', $data, $existing );
+		if ( is_wp_error( $check ) ) {
+			return $check;
 		}
 
 		// Validate potency values

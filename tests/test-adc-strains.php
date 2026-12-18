@@ -195,7 +195,7 @@ class Test_ADC_Strains extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Test duplicate names get unique short codes.
+	 * A new batch may share the name and amounts, but an exact copy is rejected.
 	 *
 	 * @return void
 	 */
@@ -206,7 +206,12 @@ class Test_ADC_Strains extends WP_UnitTestCase {
 		);
 
 		$id1 = ADC_Strains::create( $data );
-		$id2 = ADC_Strains::create( $data );
+		$this->assertIsInt( $id1 );
+		$duplicate = ADC_Strains::create( $data );
+		$this->assertWPError( $duplicate );
+		$this->assertStringContainsString( ADC_Strains::get( $id1 )['short_code'], $duplicate->get_error_message() );
+		$id2 = ADC_Strains::create( $data + array( 'batch_number' => 'Second batch' ) );
+		$this->assertIsInt( $id2 );
 
 		$this->assertNotEquals( $id1, $id2 );
 

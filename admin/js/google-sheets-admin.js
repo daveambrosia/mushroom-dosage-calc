@@ -184,6 +184,21 @@
 		}
 	);
 
+	// showStatus escapes the complete message, including row errors and codes.
+	function importSummary(data) {
+		let msg = 'Import complete! ' + data.imported + ' imported, ' + data.updated + ' updated, ' + data.skipped + ' skipped.';
+		if (data.deactivated) {
+			msg += ' ' + data.deactivated + ' deactivated.';
+		}
+		if (data.duplicates?.length) {
+			msg += ' ' + data.duplicates.join(' ');
+		}
+		if (data.errors?.length) {
+			msg += ' Errors: ' + data.errors.join(', ');
+		}
+		return msg;
+	}
+
 	// ---- Import Buttons ----
 
 	$( '#adc-import-strains' ).on(
@@ -217,17 +232,7 @@
 				function (resp) {
 					if (resp.success) {
 						const d = resp.data;
-						let msg = 'Import complete! ';
-						msg    += d.imported + ' imported, ';
-						msg    += d.updated + ' updated, ';
-						msg    += d.skipped + ' skipped.';
-						if (d.deactivated) {
-							msg += ' ' + d.deactivated + ' deactivated.';
-						}
-						if (d.errors && d.errors.length) {
-							msg += ' Errors: ' + d.errors.map( escapeHtml ).join( ', ' );
-						}
-						showStatus( '#adc-strains-import-status', d.errors?.length ? 'warning' : 'success', msg );
+						showStatus( '#adc-strains-import-status', d.errors?.length ? 'warning' : 'success', importSummary(d) );
 					} else {
 						showStatus( '#adc-strains-import-status', 'error', resp.message || 'Import failed.' );
 					}
@@ -275,17 +280,7 @@
 				function (resp) {
 					if (resp.success) {
 						const d = resp.data;
-						let msg = 'Import complete! ';
-						msg    += d.imported + ' imported, ';
-						msg    += d.updated + ' updated, ';
-						msg    += d.skipped + ' skipped.';
-						if (d.deactivated) {
-							msg += ' ' + d.deactivated + ' deactivated.';
-						}
-						if (d.errors && d.errors.length) {
-							msg += ' Errors: ' + d.errors.map( escapeHtml ).join( ', ' );
-						}
-						showStatus( '#adc-edibles-import-status', d.errors?.length ? 'warning' : 'success', msg );
+						showStatus( '#adc-edibles-import-status', d.errors?.length ? 'warning' : 'success', importSummary(d) );
 					} else {
 						showStatus( '#adc-edibles-import-status', 'error', resp.message || 'Import failed.' );
 					}

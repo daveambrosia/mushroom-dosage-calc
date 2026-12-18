@@ -420,10 +420,6 @@
     // SHARING
     // ============================================================================
     
-    function isLocalProductId(id) {
-        return /^(user|scan|shared)-/.test(id);
-    }
-
     // Both ends of a link use the same existing 100000 ceiling. Copy only
     // fields needed to identify the product and reproduce its potency.
     function sharedSnapshot(type, data) {
@@ -455,7 +451,7 @@
         }
         // Only a real catalog code can be resolved by ID alone.
         const catalog = edible ? state.edibles : state.strains;
-        if (payload != null || !catalog.some(item => item.shortCode === id)) return null;
+        if (payload != null || !findCatalogProduct(catalog, id)) return null;
         return { edible, id };
     }
 
@@ -542,12 +538,15 @@
         notice.textContent = 'Product not found. Check the QR code or select the correct product below to see results.';
     }
 
-    function parseUrlParams() {
+    function parseUrlParams(typed) {
         const params = new URLSearchParams(window.location.search);
-        const code = params.get('code');
-        const type = params.get('type') || params.get('t');
-        if (code && (type === 'strain' || type === 'm')) { state.strainId = code; state.activeTab = 'mushrooms'; }
-        else if (code && (type === 'edible' || type === 'e')) { state.edibleId = code; state.activeTab = 'edibles'; }
+        const original = params.get('code');
+        // Match the stored spelling, without trusting a cached page's unrelated selection.
+        const code = typed?.code && typed.code.toLowerCase() === original?.toLowerCase() ? typed.code : original;
+        const kind = params.get('type') || params.get('t');
+        const type = kind === 'trains' ? 'strain' : kind;
+        if (code && (type === 'strain' || type === 'm')) { state.strainId = catalogProductId(code); state.activeTab = 'mushrooms'; }
+        else if (code && (type === 'edible' || type === 'e')) { state.edibleId = catalogProductId(code); state.activeTab = 'edibles'; }
         const compact = params.get('d');
         const reject = () => adcError('Invalid QR product. Check the whole microgram amounts, allowed ranges and number of pieces. No record was added.');
         if (compact !== null) {
@@ -728,6 +727,9 @@
     // ============================================================================
 
     function showSubmitModal(type, data) {
+        // The maker submits this same field. Keep batches distinct during review.
+        const batch = document.getElementById('adc-modal-' + type + '-batch')?.value.trim();
+        if (batch) data = { ...data, batch_number: batch };
         let modal = document.getElementById('adc-submit-modal');
         if (!modal) {
             modal = document.createElement('div');

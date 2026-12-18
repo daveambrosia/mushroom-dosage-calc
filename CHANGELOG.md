@@ -1,5 +1,49 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.26.3 — 2026-12-18
+
+### Catalog and submissions
+- Prevent exact duplicates across admin saves, imports and approvals,
+  including inactive products and imports that allow matching names.
+  Check submissions before queueing and again at approval. Show the
+  original matching code when available. Visitors only see active codes.
+  Existing duplicates and the database schema remain unchanged. (BUG-027)
+- Limit public calculator presets and short links to active products, even
+  for administrators. Users with `manage_options` can inspect inactive rows
+  in REST and wp-admin. Public catalog responses require revalidation. (BUG-028)
+- Use only the URL path ID for REST updates and deletes of strains and
+  edibles. (BUG-029)
+- Prevent duplicate pending submissions across sources. Repeat legacy QR
+  scans count toward the original pending QR submission without replacing
+  personal details or sending another email. (BUG-031)
+- Filter submissions by source and status in wp-admin, page through
+  older records, and see each QR product's scan count, batch and brand
+  where available. Search now filters mobile cards and excludes hidden
+  entries from bulk actions. (IMP-007)
+
+### QR codes
+- Keep catalog selections separate from saved local products with matching
+  IDs. When two active catalogs share a legacy code, print a link with the
+  product type for each. Existing code values stay unchanged. (BUG-030)
+- Add an administrator-only **QR failures** submenu showing counts and last
+  seen by reason and code, without raw payloads or visitor data. (IMP-006)
+- Fix generated links on plain permalinks, keep older printed links working
+  and exclude invalid QR payloads from automatic submissions.
+
+### Google Sheets
+- All three modes acquire the same site-wide database lock as other catalog
+  writes after fetching the sheet. A busy or unavailable lock stops the
+  import before any writes.
+- Fix duplicate imports in **Update** and **Add New** when product names
+  contain extra spaces. Match by short code or a unique name and batch,
+  including products saved earlier in the sync. Keep existing codes and
+  retain saved batches for blank cells. Preserve visibility when the status
+  column is omitted.
+- Report ambiguous matches, code and batch conflicts, and failed saves by
+  row. Require the matching code when a strain label differs only by the
+  `mcg` unit on its final quantity. Stop before writing if catalog lookup
+  fails. (BUG-026)
+
 ## 2.26.2 — 2026-12-17
 
 ### Calculator and maker

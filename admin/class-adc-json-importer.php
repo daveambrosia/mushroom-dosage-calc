@@ -151,8 +151,9 @@ class ADC_JSON_Importer {
 								<select name="duplicate_handling">
 									<option value="skip">Skip duplicates (by short code)</option>
 									<option value="update">Update existing entries</option>
-									<option value="import">Import all (may create duplicates)</option>
+									<option value="import">Add new products only</option>
 								</select>
+								<p class="description">Identical products cannot be added under different short codes, even when hidden.</p>
 							</td>
 						</tr>
 					</table>
@@ -264,18 +265,8 @@ class ADC_JSON_Importer {
 					continue;
 				}
 
-				$short_code = $strain['short_code'] ?? $strain['shortCode'] ?? '';
-				$existing   = ! empty( $short_code ) ? self::find_by_code( $short_code, 'strain' ) : null;
-
-				if ( $existing && 'skip' === $duplicate_handling ) {
-					++$skipped;
-					continue;
-				}
-
 				$strain_data = array(
 					'name'          => sanitize_text_field( $strain['name'] ),
-					'short_code'    => sanitize_text_field( $short_code ),
-					'batch_number'  => sanitize_text_field( $strain['batch_number'] ?? '' ),
 					'category'      => sanitize_text_field( $strain['category'] ?? 'standard-potency' ),
 					'psilocybin'    => intval( $strain['psilocybin'] ?? 0 ),
 					'psilocin'      => intval( $strain['psilocin'] ?? 0 ),
@@ -286,14 +277,11 @@ class ADC_JSON_Importer {
 					'is_active'     => isset( $strain['is_active'] ) ? intval( $strain['is_active'] ) : 1,
 				);
 
-				if ( $existing && 'update' === $duplicate_handling ) {
-					$op_result = ADC_Strains::update( $existing['id'], $strain_data );
-				} else {
-					$op_result = ADC_Strains::create( $strain_data );
-				}
-
+				$op_result = self::save_product( 'strain', $duplicate_handling, $strain_data, $strain );
 				if ( is_wp_error( $op_result ) ) {
-					$errors[] = "Strain '" . esc_html( $strain['name'] ) . "': " . $op_result->get_error_message();
+					$errors[] = "Strain '" . $strain_data['name'] . "': " . $op_result->get_error_message();
+					++$skipped;
+				} elseif ( false === $op_result ) {
 					++$skipped;
 				} else {
 					++$imported;
@@ -319,21 +307,12 @@ class ADC_JSON_Importer {
 					continue;
 				}
 
-				$short_code = $edible['short_code'] ?? $edible['shortCode'] ?? '';
-				$existing   = ! empty( $short_code ) ? self::find_by_code( $short_code, 'edible' ) : null;
-
-				if ( $existing && 'skip' === $duplicate_handling ) {
-					++$skipped;
-					continue;
-				}
-
 				// Unit contract: JSON is the plugin's own backup format and carries
 				// compound values as mcg per PIECE, matching the DB verbatim — no
 				// division here, unlike the CSV/Sheets importers whose input is
 				// per PACKAGE. Do not "fix" one to match the other.
 				$edible_data = array(
 					'name'               => sanitize_text_field( $edible['name'] ),
-					'short_code'         => sanitize_text_field( $short_code ),
 					'brand'              => sanitize_text_field( $edible['brand'] ?? '' ),
 					'product_type'       => sanitize_text_field( $edible['product_type'] ?? $edible['productType'] ?? 'other' ),
 					'pieces_per_package' => intval( $edible['pieces_per_package'] ?? $edible['piecesPerPackage'] ?? 1 ),
@@ -346,14 +325,11 @@ class ADC_JSON_Importer {
 					'is_active'          => isset( $edible['is_active'] ) ? intval( $edible['is_active'] ) : 1,
 				);
 
-				if ( $existing && 'update' === $duplicate_handling ) {
-					$op_result = ADC_Edibles::update( $existing['id'], $edible_data );
-				} else {
-					$op_result = ADC_Edibles::create( $edible_data );
-				}
-
+				$op_result = self::save_product( 'edible', $duplicate_handling, $edible_data, $edible );
 				if ( is_wp_error( $op_result ) ) {
-					$errors[] = "Edible '" . esc_html( $edible['name'] ) . "': " . $op_result->get_error_message();
+					$errors[] = "Edible '" . $edible_data['name'] . "': " . $op_result->get_error_message();
+					++$skipped;
+				} elseif ( false === $op_result ) {
 					++$skipped;
 				} else {
 					++$imported;
@@ -571,26 +547,43 @@ class ADC_JSON_Importer {
 	}
 
 	/**
-	 * Find existing entry by short code.
+	 * Preserve omitted batches in older backups and match each row by short code.
 	 *
-	 * @param string $code Short code to look up.
-	 * @param string $type Entry type ('strain' or 'edible').
-	 * @return array|null Existing record or null if not found.
+	 * @param string $type Catalog type.
+	 * @param string $mode Duplicate handling choice.
+	 * @param array  $data Mapped fields in stored units.
+	 * @param array  $row  Original JSON record.
+	 * @return int|false|WP_Error Saved ID, skipped code or failure.
 	 */
-	private static function find_by_code( $code, $type ) {
-		if ( empty( $code ) ) {
-			return null;
+	private static function save_product( $type, $mode, $data, $row ) {
+		$model              = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
+		$code               = $row['short_code'] ?? $row['shortCode'] ?? '';
+		$data['short_code'] = sanitize_text_field( $code );
+		if ( array_key_exists( 'batch_number', $row ) || array_key_exists( 'batchNumber', $row ) ) {
+			$data['batch_number'] = sanitize_text_field( $row['batch_number'] ?? $row['batchNumber'] ?? '' );
+		}
+		if ( empty( $code ) || ! in_array( $mode, array( 'skip', 'update' ), true ) ) {
+			return $model::create( $data );
 		}
 
-		global $wpdb;
-		$table = 'strain' === $type ? ADC_DB::table( 'strains' ) : ADC_DB::table( 'edibles' );
-
-		return $wpdb->get_row(
-			$wpdb->prepare(
-				"SELECT * FROM $table WHERE short_code = %s",
-				$code
-			),
-			ARRAY_A
+		// Stripping markup must never turn an unknown code into another product's update target.
+		return ADC_Catalog_Guard::with_lock(
+			static function () use ( $model, $type, $mode, $data, $code ) {
+				global $wpdb;
+				$table   = ADC_DB::table( $type . 's' );
+				$matches = $wpdb->query( $wpdb->prepare( "SELECT id FROM $table WHERE short_code = %s", $code ) );
+				if ( false === $matches ) {
+					return new WP_Error( 'catalog_lookup_failed', 'Could not verify the short code. Please try again.' );
+				}
+				if ( ! $matches ) {
+					return $model::create( $data );
+				}
+				if ( 'update' === $mode ) {
+					return $model::update( $wpdb->last_result[0]->id, $data );
+				}
+				$check = ADC_Catalog_Guard::check( $type, $data );
+				return is_wp_error( $check ) ? $check : false;
+			}
 		);
 	}
 }

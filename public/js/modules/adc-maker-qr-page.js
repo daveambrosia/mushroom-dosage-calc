@@ -345,7 +345,9 @@
 					return;
 				}
 				if (!stillSelected) { return; }
-				if (res.error === 'rate_limited') {
+				if (res.error === 'duplicate_product' || res.error === 'duplicate_pending') {
+					setFeedback(res.message, 'error');
+				} else if (res.error === 'rate_limited') {
 					setFeedback('You have submitted recently. Please try again later.', 'error');
 				} else if (res.error === 'payload_too_large') {
 					setFeedback('Submission too large. Please shorten your notes.', 'error');

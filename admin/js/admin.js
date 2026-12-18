@@ -271,11 +271,23 @@
 			}
 		);
 
-		$table.before( $search );
+		// A search inside the moderation form can submit the selected bulk
+		// action when the reviewer presses Enter.
+		var $queue = $table.closest( '#adc-submissions-form' );
+		if ($queue.length) {
+			$queue.before( $search.addClass( 'clear' ) );
+		} else {
+			$table.before( $search );
+		}
 
 		// Handle search input
 		var $input = $search.find( 'input' );
 		var $count = $search.find( '.adc-search-count' );
+		// The queue renders a table and a matching card per row on this page.
+		var $cards = $queue.find( '.adc-submission-card' );
+		if ($cards.length) {
+			$input.attr( { 'aria-label': 'Search submissions on this page', placeholder: 'Search this page' } );
+		}
 
 		$input.on(
 			'input',
@@ -285,20 +297,22 @@
 				var visible = 0;
 
 				$table.find( 'tbody tr' ).each(
-					function () {
+					function (index) {
 						var $row = $( this );
 						if ($row.hasClass( 'no-items' )) {
 							return;
 						}
 
 						total++;
-						var text = $row.text().toLowerCase();
-
-						if (query === '' || text.indexOf( query ) !== -1) {
-							$row.show();
+						var match = query === '' || $row.text().toLowerCase().indexOf( query ) !== -1;
+						$row.toggle( match );
+						if ($cards.length) {
+							$cards.eq( index ).toggle( match );
+							// A hidden selection must never be included in a bulk review.
+							$row.find( 'input[name="submission_ids[]"]' ).prop( 'disabled', ! match );
+						}
+						if (match) {
 							visible++;
-						} else {
-							$row.hide();
 						}
 					}
 				);

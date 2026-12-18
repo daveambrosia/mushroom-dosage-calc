@@ -455,6 +455,20 @@
         return { product };
     }
 
+    function isLocalProductId(id) {
+        return /^(user|scan|shared)-/.test(id);
+    }
+
+    // Printed codes allow letters, digits and hyphens. Escape only collisions
+    // at catalog entry points so existing local preferences keep their meaning.
+    function catalogProductId(code) {
+        return code === 'custom' || isLocalProductId(code) ? 'catalog:' + code : code;
+    }
+
+    function findCatalogProduct(catalog, id) {
+        return catalog.find(item => catalogProductId(item.shortCode) === id);
+    }
+
     function getCustomSelection(type) {
         const edible = type === 'edible';
         const id = edible ? state.edibleId : state.strainId;
@@ -484,7 +498,7 @@
         if (!state.strainId) return null;
         const custom = getCustomSelection('strain');
         if (custom) return custom.product;
-        const strain = state.strains.find(s => s.shortCode === state.strainId);
+        const strain = findCatalogProduct(state.strains, state.strainId);
         if (strain) {
             return {
                 name: strain.name,
@@ -504,7 +518,7 @@
         if (!state.edibleId) return null;
         const custom = getCustomSelection('edible');
         if (custom) return custom.product;
-        const edible = state.edibles.find(e => e.shortCode === state.edibleId);
+        const edible = findCatalogProduct(state.edibles, state.edibleId);
         if (edible) {
             return {
                 name: edible.name, brand: edible.brand, productType: edible.productType,
@@ -669,7 +683,7 @@ function cacheElements() {
             const grouped = groupBy(state.strains, s => s.category || 'uncategorized');
             for (const [cat, strains] of Object.entries(grouped)) {
                 html += `<optgroup label="${escapeHtml(formatCategoryLabel(cat))}">`;
-                strains.forEach(s => { html += `<option value="${escapeHtml(s.shortCode)}">${escapeHtml(s.name)}</option>`; });
+                strains.forEach(s => { html += `<option value="${escapeHtml(catalogProductId(s.shortCode))}">${escapeHtml(s.name)}</option>`; });
                 html += '</optgroup>';
             }
         }
@@ -720,7 +734,7 @@ function cacheElements() {
                 html += `<optgroup label="${escapeHtml(formatCategoryLabel(type))}">`;
                 edibles.forEach(e => {
                     const brandStr = e.brand ? ` (${escapeHtml(e.brand)})` : '';
-                    html += `<option value="${escapeHtml(e.shortCode)}">${escapeHtml(e.name)}${brandStr}</option>`;
+                    html += `<option value="${escapeHtml(catalogProductId(e.shortCode))}">${escapeHtml(e.name)}${brandStr}</option>`;
                 });
                 html += '</optgroup>';
             }
@@ -1527,10 +1541,6 @@ function cacheElements() {
     // SHARING
     // ============================================================================
     
-    function isLocalProductId(id) {
-        return /^(user|scan|shared)-/.test(id);
-    }
-
     // Both ends of a link use the same existing 100000 ceiling. Copy only
     // fields needed to identify the product and reproduce its potency.
     function sharedSnapshot(type, data) {
@@ -1562,7 +1572,7 @@ function cacheElements() {
         }
         // Only a real catalog code can be resolved by ID alone.
         const catalog = edible ? state.edibles : state.strains;
-        if (payload != null || !catalog.some(item => item.shortCode === id)) return null;
+        if (payload != null || !findCatalogProduct(catalog, id)) return null;
         return { edible, id };
     }
 
@@ -1649,12 +1659,15 @@ function cacheElements() {
         notice.textContent = 'Product not found. Check the QR code or select the correct product below to see results.';
     }
 
-    function parseUrlParams() {
+    function parseUrlParams(typed) {
         const params = new URLSearchParams(window.location.search);
-        const code = params.get('code');
-        const type = params.get('type') || params.get('t');
-        if (code && (type === 'strain' || type === 'm')) { state.strainId = code; state.activeTab = 'mushrooms'; }
-        else if (code && (type === 'edible' || type === 'e')) { state.edibleId = code; state.activeTab = 'edibles'; }
+        const original = params.get('code');
+        // Match the stored spelling, without trusting a cached page's unrelated selection.
+        const code = typed?.code && typed.code.toLowerCase() === original?.toLowerCase() ? typed.code : original;
+        const kind = params.get('type') || params.get('t');
+        const type = kind === 'trains' ? 'strain' : kind;
+        if (code && (type === 'strain' || type === 'm')) { state.strainId = catalogProductId(code); state.activeTab = 'mushrooms'; }
+        else if (code && (type === 'edible' || type === 'e')) { state.edibleId = catalogProductId(code); state.activeTab = 'edibles'; }
         const compact = params.get('d');
         const reject = () => adcError('Invalid QR product. Check the whole microgram amounts, allowed ranges and number of pieces. No record was added.');
         if (compact !== null) {
@@ -1835,6 +1848,9 @@ function cacheElements() {
     // ============================================================================
 
     function showSubmitModal(type, data) {
+        // The maker submits this same field. Keep batches distinct during review.
+        const batch = document.getElementById('adc-modal-' + type + '-batch')?.value.trim();
+        if (batch) data = { ...data, batch_number: batch };
         let modal = document.getElementById('adc-submit-modal');
         if (!modal) {
             modal = document.createElement('div');
@@ -2725,19 +2741,31 @@ function cacheElements() {
 		cacheElements();
 		loadPreferences();
 		loadLevelCollapseState();
-		const params = new URLSearchParams( window.location.search );
-		const missingCode = params.get( 'error' ) === 'not_found' && params.has( 'code' );
+		const link = new URL( window.location.href );
+		const params = link.searchParams;
+		// Some older printed links have a second question mark after page_id.
+		const oldPage = params.get( 'page_id' )?.match( /^(\d+)\?code=(.*)$/ );
+		if ( oldPage && ! params.has( 'code' ) && state.config.qrProduct ) {
+			params.set( 'page_id', oldPage[1] );
+			params.set( 'code', oldPage[2] );
+			history.replaceState( history.state, document.title, link.href );
+		}
+		const typed = params.has( 'code' ) && ! params.has( 'd' ) && ! params.has( 'data' ) ? state.config.qrProduct : null;
+		const missingCode = (params.get( 'error' ) === 'not_found' && params.has( 'code' )) || typed?.code === '';
 		if ( missingCode ) {
+			if ( typed?.type ) {
+				state.activeTab = typed.type === 'edible' ? 'edibles' : 'mushrooms';
+			}
 			showMissingProduct();
 		} else {
 			// Apply admin-configured defaults if no saved preference exists (JS-005 fix).
 			if ( ! state.strainId && state.config.defaultStrain ) {
-				state.strainId = state.config.defaultStrain;
+				state.strainId = catalogProductId( state.config.defaultStrain );
 			}
 			if ( ! state.edibleId && state.config.defaultEdible ) {
-				state.edibleId = state.config.defaultEdible;
+				state.edibleId = catalogProductId( state.config.defaultEdible );
 			}
-			parseUrlParams();
+			parseUrlParams( typed );
 		}
 		const urlTab = getTabFromUrl();
 		// Ignore links to panels omitted by the shortcode, including hash overrides.
@@ -2748,8 +2776,7 @@ function cacheElements() {
 		} else if ( urlTab ) {
 			state.activeTab = urlTab;
 		}
-		const searchParams    = new URLSearchParams( window.location.search );
-		const typeParam       = searchParams.get( 'type' ) || searchParams.get( 't' );
+		const typeParam       = typed?.type || params.get( 'type' ) || params.get( 't' );
 		const urlSpecifiedTab = urlTab || typeParam === 'edible' || typeParam === 'strain' || typeParam === 'e' || typeParam === 'm';
 		populateStrainSelect();
 		populateEdibleSelect();

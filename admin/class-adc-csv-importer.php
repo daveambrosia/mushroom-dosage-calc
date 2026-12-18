@@ -64,8 +64,8 @@ class ADC_CSV_Importer {
 				<?php if ( is_wp_error( $result ) ) : ?>
 					<div class="notice notice-error"><p><?php echo esc_html( $result->get_error_message() ); ?></p></div>
 				<?php else : ?>
-					<div class="notice notice-success">
-						<p>Import complete! <?php echo intval( $result['imported'] ); ?> items imported, <?php echo intval( $result['skipped'] ); ?> skipped.</p>
+					<div class="notice <?php echo empty( $result['errors'] ) ? 'notice-success' : 'notice-warning'; ?>">
+						<p><?php echo intval( $result['imported'] ); ?> items imported, <?php echo intval( $result['skipped'] ); ?> skipped.</p>
 						<?php if ( ! empty( $result['errors'] ) ) : ?>
 							<p>Errors:</p>
 							<ul>
@@ -124,9 +124,11 @@ class ADC_CSV_Importer {
 								<select name="skip_duplicates" id="skip_duplicates">
 									<option value="skip">Skip duplicates (by name)</option>
 									<option value="update">Update existing (by name)</option>
-									<option value="import">Import all (may create duplicates)</option>
+									<option value="import">Add new products (allow matching names)</option>
 									<option value="restore">Restore exported rows by short code (includes visibility)</option>
 								</select>
+								<p class="description">Identical products cannot be added under different short codes, even when hidden.</p>
+								<p class="description">If more than one product has the same name, use Restore to update by short code.</p>
 								<p class="description">Only Restore uses the exported short codes and visibility. It adds missing codes and updates matching products immediately. Products outside the file stay unchanged.</p>
 								<p class="description">Use a calculator CSV export with <code>name</code>, <code>short_code</code>, <code>is_active</code> (1 or 0), <code>psilocybin</code> and, for edibles, <code>pieces_per_package</code>. Keep the original headers. Each code must identify one product and batch.</p>
 							</td>
@@ -305,42 +307,15 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 				continue;
 			}
 
-			// Check for duplicates
-			if ( 'import' !== $duplicate_handling ) {
-				$existing = self::find_existing( $data['name'], $type );
-
-				if ( $existing ) {
-					if ( 'skip' === $duplicate_handling ) {
-						++$skipped;
-						continue;
-					} elseif ( 'update' === $duplicate_handling ) {
-						// Update existing
-						if ( 'strain' === $type ) {
-							$result = ADC_Strains::update( $existing['id'], $data );
-						} else {
-							$result = ADC_Edibles::update( $existing['id'], $data );
-						}
-
-						if ( is_wp_error( $result ) ) {
-							$errors[] = "Row $row_num: " . $result->get_error_message();
-							++$skipped;
-						} else {
-							++$imported;
-						}
-						continue;
-					}
+			$result = ADC_Catalog_Guard::with_lock(
+				static function () use ( $type, $duplicate_handling, $data ) {
+					return self::save_row( $type, $duplicate_handling, $data );
 				}
-			}
-
-			// Create new
-			if ( 'strain' === $type ) {
-				$result = ADC_Strains::create( $data );
-			} else {
-				$result = ADC_Edibles::create( $data );
-			}
-
+			);
 			if ( is_wp_error( $result ) ) {
 				$errors[] = "Row $row_num: " . $result->get_error_message();
+				++$skipped;
+			} elseif ( false === $result ) {
 				++$skipped;
 			} else {
 				++$imported;
@@ -382,7 +357,6 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 	 * @return array|WP_Error Import summary or error.
 	 */
 	private static function restore( $handle, $headers, $type, $default_category ) {
-		global $wpdb;
 		$headers[0] = preg_replace( '/^\xEF\xBB\xBF/', '', (string) $headers[0] );
 		$required   = array( 'name', 'short_code', 'is_active', 'psilocybin' );
 		if ( 'edible' === $type ) {
@@ -398,6 +372,24 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 			return new WP_Error( 'invalid_headers', 'Restore requires the original CSV export headers for the selected catalog. Use a regular import for older files.' );
 		}
 
+		return ADC_Catalog_Guard::with_lock(
+			static function () use ( $handle, $headers, $type, $default_category ) {
+				return self::restore_locked( $handle, $headers, $type, $default_category );
+			}
+		);
+	}
+
+	/**
+	 * Keep the catalog locked from the first lookup through commit or rollback.
+	 *
+	 * @param resource $handle           Uploaded CSV after its header.
+	 * @param array    $headers          Validated field names.
+	 * @param string   $type             Catalog type.
+	 * @param string   $default_category Category for new strains.
+	 * @return array|WP_Error Import summary or error.
+	 */
+	private static function restore_locked( $handle, $headers, $type, $default_category ) {
+		global $wpdb;
 		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
 			return new WP_Error( 'restore_failed', 'Could not start the CSV restore transaction.' );
 		}
@@ -471,6 +463,7 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 		global $wpdb;
 		$model   = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
 		$staged  = array();
+		$seen    = array();
 		$row_num = 1;
 		// phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition
 		while ( ( $row = fgetcsv( $handle, null, ',', '"', '\\' ) ) !== false ) {
@@ -516,7 +509,8 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 			}
 			$prepared = $model::prepare_for_save( $data, $existing );
 			if ( is_wp_error( $prepared ) ) {
-				return new WP_Error( 'invalid_row', "Row $row_num: " . $prepared->get_error_message() );
+				$error = 'duplicate_product' === $prepared->get_error_code() ? 'duplicate_product' : 'invalid_row';
+				return new WP_Error( $error, "Row $row_num: " . $prepared->get_error_message(), $prepared->get_error_data() );
 			}
 			if ( $wpdb->last_error ) {
 				return new WP_Error( 'restore_failed', "Row $row_num: Could not validate this product." );
@@ -525,6 +519,10 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 			// Preserve that distinction when restoring to the original row.
 			if ( $existing && null === $existing['batch_number'] && '' === $prepared['batch_number'] ) {
 				unset( $prepared['batch_number'] );
+			}
+			$unique = ADC_Catalog_Guard::reserve( $type, $prepared, $seen );
+			if ( is_wp_error( $unique ) ) {
+				return new WP_Error( $unique->get_error_code(), "Row $row_num: " . $unique->get_error_message() );
 			}
 			// WordPress can disable strict SQL mode. Guard unsigned columns and the derived total.
 			foreach ( $prepared as $field => $value ) {
@@ -669,21 +667,40 @@ Penis Envy,12000,3000,600,PE-2024-001,high-potency</pre>
 	}
 
 	/**
-	 * Find existing strain/edible by name
+	 * Match and write one ordinary CSV row while holding the catalog lock.
 	 *
-	 * @param string $name Strain or edible name.
-	 * @param string $type Import type ('strain' or 'edible').
+	 * @param string $type Catalog type.
+	 * @param string $mode Duplicate handling choice.
+	 * @param array  $data Mapped fields in stored units.
+	 * @return int|false|WP_Error Saved ID, skipped namesake or failure.
 	 */
-	private static function find_existing( $name, $type ) {
+	private static function save_row( $type, $mode, $data ) {
 		global $wpdb;
-		$table = 'strain' === $type ? ADC_DB::table( 'strains' ) : ADC_DB::table( 'edibles' );
+		$model = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
+		if ( 'import' === $mode ) {
+			return $model::create( $data );
+		}
 
-		return $wpdb->get_row(
-			$wpdb->prepare(
-				"SELECT * FROM $table WHERE name = %s",
-				$name
-			),
-			ARRAY_A
-		);
+		$table   = ADC_DB::table( $type . 's' );
+		$matches = $wpdb->query( $wpdb->prepare( "SELECT id FROM $table WHERE name = %s LIMIT 2", $data['name'] ) );
+		if ( false === $matches ) {
+			return new WP_Error( 'catalog_lookup_failed', 'Could not check for existing products. Please try again.' );
+		}
+		if ( ! $matches ) {
+			return $model::create( $data );
+		}
+		if ( 'update' === $mode && 1 === $matches ) {
+			return $model::update( $wpdb->last_result[0]->id, $data );
+		}
+
+		// Only report a short code for a product that matches all the supplied details.
+		$check = ADC_Catalog_Guard::check( $type, $data );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		if ( 'update' === $mode ) {
+			return new WP_Error( 'ambiguous_name', 'Multiple products have this name. Use Restore with the correct short code.' );
+		}
+		return false;
 	}
 }

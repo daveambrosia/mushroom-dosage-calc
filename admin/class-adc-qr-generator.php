@@ -17,9 +17,29 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ADC_QR_Generator {
 
 	/**
+	 * Build the direct link once, retaining the calculator's existing query.
+	 *
+	 * @param string $base Calculator URL.
+	 * @param string $code Printed short code.
+	 * @param string $type Product type.
+	 * @return string
+	 */
+	private static function product_url( $base, $code, $type ) {
+		return add_query_arg(
+			array(
+				'code' => $code,
+				'type' => $type,
+			),
+			$base
+		);
+	}
+
+	/**
 	 * Render the QR generator page
 	 */
 	public static function render_page() {
+		$calculator_url = ADC_QR_Handler::get_calculator_page_url();
+
 		$strains = ADC_Strains::get_all(
 			array(
 				'active_only' => true,
@@ -30,6 +50,16 @@ class ADC_QR_Generator {
 			array(
 				'active_only' => true,
 				'orderby'     => 'name',
+			)
+		);
+
+		// Old databases could contain the same code in both catalogs. Use
+		// the typed link for both products even when short mode is selected.
+		$short_base = ADC_QR_Handler::get_short_url( '' );
+		$ambiguous  = array_flip(
+			array_intersect(
+				array_map( 'strtolower', array_column( $strains, 'short_code' ) ),
+				array_map( 'strtolower', array_column( $edibles, 'short_code' ) )
 			)
 		);
 
@@ -52,9 +82,12 @@ class ADC_QR_Generator {
 						</div>
 						<div class="adc-qr-list" id="adc-strain-list">
 							<?php foreach ( $strains as $strain ) : ?>
+								<?php $direct = self::product_url( $calculator_url, $strain['short_code'], 'strain' ); ?>
 								<label class="adc-qr-item" data-name="<?php echo esc_attr( strtolower( $strain['name'] ) ); ?>">
 									<input type="checkbox" name="strains[]" value="<?php echo esc_attr( $strain['short_code'] ); ?>" 
 											data-name="<?php echo esc_attr( $strain['name'] ); ?>"
+											data-url="<?php echo esc_url( $direct ); ?>"
+											data-short-url="<?php echo esc_url( isset( $ambiguous[ strtolower( $strain['short_code'] ) ] ) ? $direct : $short_base . $strain['short_code'] ); ?>"
 											data-code="<?php echo esc_attr( $strain['short_code'] ); ?>">
 									<span class="adc-qr-item-name"><?php echo esc_html( $strain['name'] ); ?></span>
 									<span class="adc-qr-item-code"><?php echo esc_html( $strain['short_code'] ); ?></span>
@@ -69,9 +102,12 @@ class ADC_QR_Generator {
 						</div>
 						<div class="adc-qr-list" id="adc-edible-list">
 							<?php foreach ( $edibles as $edible ) : ?>
+								<?php $direct = self::product_url( $calculator_url, $edible['short_code'], 'edible' ); ?>
 								<label class="adc-qr-item" data-name="<?php echo esc_attr( strtolower( $edible['name'] ) ); ?>">
 									<input type="checkbox" name="edibles[]" value="<?php echo esc_attr( $edible['short_code'] ); ?>"
 											data-name="<?php echo esc_attr( $edible['name'] ); ?>"
+											data-url="<?php echo esc_url( $direct ); ?>"
+											data-short-url="<?php echo esc_url( isset( $ambiguous[ strtolower( $edible['short_code'] ) ] ) ? $direct : $short_base . $edible['short_code'] ); ?>"
 											data-code="<?php echo esc_attr( $edible['short_code'] ); ?>">
 									<span class="adc-qr-item-name"><?php echo esc_html( $edible['name'] ); ?></span>
 									<span class="adc-qr-item-code"><?php echo esc_html( $edible['short_code'] ); ?></span>
@@ -184,8 +220,7 @@ class ADC_QR_Generator {
 		
 		<script>
 		jQuery(document).ready(function($) {
-			const baseUrl = '<?php echo esc_js( home_url( '/' . ADC_DB::get_setting( 'short_url_path', 'c' ) . '/' ) ); ?>';
-			const calcUrl = '<?php echo esc_js( ADC_QR_Handler::get_calculator_page_url() ); ?>';
+			const calcUrl = <?php echo wp_json_encode( $calculator_url, JSON_HEX_TAG ); ?>;
 			
 			// Tab switching
 			$('.adc-qr-tab').on('click', function() {
@@ -220,7 +255,8 @@ class ADC_QR_Generator {
 					selected.push({
 						code: $(this).data('code'),
 						name: $(this).data('name'),
-						type: $(this).attr('name').replace('[]', '')
+						url: $(this).attr('data-url'),
+						shortUrl: $(this).attr('data-short-url')
 					});
 				});
 				
@@ -237,7 +273,7 @@ class ADC_QR_Generator {
 				$preview.html('');
 				
 				selected.forEach(function(item) {
-					const url = format === 'short' ? baseUrl + item.code : calcUrl + '?code=' + item.code + '&type=' + item.type.replace('s', '');
+					const url = format === 'short' ? item.shortUrl : item.url;
 					
 					const sizeLabel = $('#qr-size option:selected').text();
 					const $container = $('<div class="adc-qr-item-preview"></div>');
@@ -291,7 +327,7 @@ class ADC_QR_Generator {
 					return;
 				}
 				
-				let url;
+				const target = new URL(calcUrl, window.location.href);
 				if (type === 'strain') {
 					const psilocybin = $('#legacy-psilocybin').val();
 					if (!psilocybin) {
@@ -299,7 +335,7 @@ class ADC_QR_Generator {
 						return;
 					}
 					const psilocin = $('#legacy-psilocin').val() || 0;
-					url = calcUrl + '?data=' + encodeURIComponent('name:' + name + ',psilocybin:' + psilocybin + ',psilocin:' + psilocin);
+					target.searchParams.set('data', 'name:' + name + ',psilocybin:' + psilocybin + ',psilocin:' + psilocin);
 				} else {
 					const totalMg = $('#legacy-total-mg').val();
 					const pieces = $('#legacy-pieces').val();
@@ -307,8 +343,12 @@ class ADC_QR_Generator {
 						adcError('Please enter total mg and pieces.');
 						return;
 					}
-					url = calcUrl + '?type=edible&pname=' + encodeURIComponent(name) + '&total_mg=' + totalMg + '&pieces=' + pieces;
+					target.searchParams.set('type', 'edible');
+					target.searchParams.set('pname', name);
+					target.searchParams.set('total_mg', totalMg);
+					target.searchParams.set('pieces', pieces);
 				}
+				const url = target.href;
 				
 				$('#adc-legacy-url').val(url);
 				$('#adc-legacy-result').show();

@@ -371,6 +371,15 @@
 				});
 			}
 			if (res.status === 429) { return { success: false, error: 'rate_limited' }; }
+			if (res.status === 409) {
+				return res.json().then(function (j) {
+					if (j && (j.code === 'duplicate_product' || j.code === 'duplicate_pending') &&
+						typeof j.message === 'string' && j.message) {
+						return { success: false, error: j.code, message: j.message };
+					}
+					return { success: false, error: 'server_error' };
+				});
+			}
 			if (res.status === 413) { return { success: false, error: 'payload_too_large' }; }
 			if (res.status === 400) { return { success: false, error: 'spam_detected' }; }
 			return { success: false, error: 'server_error' };

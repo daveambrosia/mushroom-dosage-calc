@@ -91,7 +91,7 @@
             const grouped = groupBy(state.strains, s => s.category || 'uncategorized');
             for (const [cat, strains] of Object.entries(grouped)) {
                 html += `<optgroup label="${escapeHtml(formatCategoryLabel(cat))}">`;
-                strains.forEach(s => { html += `<option value="${escapeHtml(s.shortCode)}">${escapeHtml(s.name)}</option>`; });
+                strains.forEach(s => { html += `<option value="${escapeHtml(catalogProductId(s.shortCode))}">${escapeHtml(s.name)}</option>`; });
                 html += '</optgroup>';
             }
         }
@@ -142,7 +142,7 @@
                 html += `<optgroup label="${escapeHtml(formatCategoryLabel(type))}">`;
                 edibles.forEach(e => {
                     const brandStr = e.brand ? ` (${escapeHtml(e.brand)})` : '';
-                    html += `<option value="${escapeHtml(e.shortCode)}">${escapeHtml(e.name)}${brandStr}</option>`;
+                    html += `<option value="${escapeHtml(catalogProductId(e.shortCode))}">${escapeHtml(e.name)}${brandStr}</option>`;
                 });
                 html += '</optgroup>';
             }

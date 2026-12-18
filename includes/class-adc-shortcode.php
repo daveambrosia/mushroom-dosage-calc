@@ -116,8 +116,8 @@ class ADC_Shortcode {
 		}
 		$is_edibles = ( 'edibles' === $initial_tab );
 
-		// Process legacy QR code redirects
-		$legacy_data = ADC_QR_Handler::process_legacy_request();
+		// A typed catalog code is not a maker submission, even when type=edible.
+		list( $qr_product, $legacy_data ) = ADC_QR_Scan::calculator_request();
 
 		// Categories loaded server-side (small payload); strains/edibles lazy-loaded via REST
 		$categories = ADC_Strains::get_categories_with_counts();
@@ -158,8 +158,9 @@ class ADC_Shortcode {
 				'showEdibles'           => $atts['show_edibles'],
 				'showMushrooms'         => $atts['show_mushrooms'],
 				'defaultTab'            => $initial_tab,
-				'defaultStrain'         => $atts['default_strain'],
-				'defaultEdible'         => $atts['default_edible'],
+				'qrProduct'             => $qr_product,
+				'defaultStrain'         => ADC_Catalog_Guard::active_code( 'strain', $atts['default_strain'] ),
+				'defaultEdible'         => ADC_Catalog_Guard::active_code( 'edible', $atts['default_edible'] ),
 				'showQuickConverter'    => $atts['show_quick_converter'],
 				'showCompoundBreakdown' => $atts['show_compound_breakdown'],
 				'showSafetyWarning'     => $atts['show_safety_warning'],

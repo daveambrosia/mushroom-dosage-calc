@@ -3,7 +3,7 @@
  * Plugin Name: Ambrosia Dosage Calculator
  * Plugin URI: https://ambrosia.church/calculator
  * Description: Psilocybin dosage calculator with strain & edible management, QR codes, and customizable templates.
- * Version: 2.26.2
+ * Version: 2.26.3
  * Author: Church of Ambrosia
  * Author URI: https://ambrosia.church
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'ADC_VERSION', '2.26.2' );
+define( 'ADC_VERSION', '2.26.3' );
 define( 'ADC_DB_VERSION', '2.1.0' );
 define( 'ADC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ADC_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -100,11 +100,14 @@ class Ambrosia_Dosage_Calculator {
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-constants.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-activator.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-db.php';
+		require_once ADC_PLUGIN_DIR . 'includes/class-adc-catalog-guard.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-strains.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-edibles.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-submissions.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-rest-api.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-shortcode.php';
+		require_once ADC_PLUGIN_DIR . 'includes/class-adc-qr-failure-log.php';
+		require_once ADC_PLUGIN_DIR . 'includes/class-adc-qr-scan.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-qr-handler.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-maker-qr-shortcode.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-http-cache.php';
@@ -131,6 +134,7 @@ class Ambrosia_Dosage_Calculator {
 			require_once ADC_PLUGIN_DIR . 'admin/class-adc-csv-importer.php';
 			require_once ADC_PLUGIN_DIR . 'admin/class-adc-json-importer.php';
 			require_once ADC_PLUGIN_DIR . 'admin/class-adc-qr-generator.php';
+			require_once ADC_PLUGIN_DIR . 'admin/class-adc-admin-qr-log.php';
 		}
 	}
 
@@ -171,6 +175,7 @@ class Ambrosia_Dosage_Calculator {
 		// QR code short URL handler
 		add_action( 'init', array( $this, 'register_rewrite_rules' ) );
 		add_action( 'template_redirect', array( 'ADC_QR_Handler', 'handle_redirect' ) );
+		add_action( 'wp_scheduled_delete', array( 'ADC_QR_Failure_Log', 'prune' ) );
 
 		// Template Builder live preview endpoint
 		add_action( 'init', array( $this, 'register_preview_rewrite' ) );

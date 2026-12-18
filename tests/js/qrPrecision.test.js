@@ -9,6 +9,25 @@ const source = ['constants', 'state', 'modals'].map(name =>
     fs.readFileSync(path.join(dir, 'adc-' + name + '.js'), 'utf8')).join('\n');
 const scanner = new Function(source + '\nreturn {parseCompactData, compactToStrain, compactToEdible, parseLegacyData, parseEdibleLegacyParams};')();
 
+// The server counts a failed scan without sending any client-side diagnostics.
+// Use one set of inputs to keep that classification aligned with the real scanner.
+const samples = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../fixtures/qr-scans.json'), 'utf8'));
+it.each(samples)('IMP-006 scanner verdict for %s', (query, failure) => {
+    const params = new URLSearchParams(query);
+    let product;
+    if (params.has('d')) {
+        const parsed = scanner.parseCompactData(params.get('d'));
+        product = parsed && (parsed.type === 'strain' ? scanner.compactToStrain(parsed) : scanner.compactToEdible(parsed));
+    } else if (params.has('data')) {
+        product = scanner.parseLegacyData(params.get('data'));
+    } else if (params.has('strain') && (params.get('type') || params.get('t')) !== 'edible') {
+        product = params.get('strain') && scanner.compactToStrain(Object.fromEntries(params));
+    } else {
+        product = scanner.parseEdibleLegacyParams(params);
+    }
+    expect(Boolean(product)).toBe(failure === null);
+});
+
 for (const [type, maximum] of [['strain', 50000], ['edible', 500000]]) {
     describe('BUG-004 ' + type + ' QR precision', () => {
         const product = { name: 'Sample', total_mg: 10, pieces_per_package: 10 };

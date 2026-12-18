@@ -4,6 +4,30 @@ function missingProduct(page) {
     return page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: /product.*not found/i });
 }
 
+for (const kind of ['strain', 'edible']) {
+    test('IMP-006 direct ' + kind + ' QR uses the stored code and offers recovery on a miss', async ({ page, baseURL }) => {
+        const link = new URL(baseURL);
+        link.searchParams.set('type', kind === 'strain' ? 'trains' : 'edible');
+        link.searchParams.set('code', 'qa-' + kind);
+        await page.goto(link.href);
+        const select = page.locator('#adc-' + kind + '-select');
+        await expect(select).toBeVisible();
+        await expect(select).toHaveValue('QA-' + kind.toUpperCase());
+        await expect(page.locator('.adc-result-card').first()).toBeVisible();
+        link.searchParams.set('type', kind);
+        link.searchParams.set('code', 'QR-MISSING');
+        await page.goto(link.href);
+        await expect(missingProduct(page)).toBeVisible();
+        await expect(page.locator('.adc-result-card')).toHaveCount(0);
+        await select.selectOption('QA-' + kind.toUpperCase());
+        await expect(missingProduct(page)).toHaveCount(0);
+        expect(new URL(page.url()).searchParams.has('code')).toBe(false);
+        await page.reload();
+        await expect(select).toHaveValue('QA-' + kind.toUpperCase());
+        await expect(missingProduct(page)).toHaveCount(0);
+    });
+}
+
 // Compact scans and share links don't exercise a failed short-code redirect.
 // A returning visitor could see results for a completely different product.
 test('BUG-024 unknown short code suspends both remembered products until a valid selection', async ({ page, baseURL }) => {

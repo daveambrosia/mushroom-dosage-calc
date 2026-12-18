@@ -27,7 +27,7 @@ class ADC_QR_Handler {
 		if ( get_query_var( 'adc_legacy_data' ) && isset( $_GET['data'] ) ) {
 			$redirect_url = self::get_calculator_url(
 				array(
-					'data' => sanitize_text_field( wp_unslash( $_GET['data'] ) ),
+					'data' => rawurlencode( sanitize_text_field( wp_unslash( $_GET['data'] ) ) ),
 				)
 			);
 			// phpcs:enable WordPress.Security.NonceVerification.Recommended
@@ -38,20 +38,40 @@ class ADC_QR_Handler {
 		$code = get_query_var( 'adc_code' );
 
 		if ( '' === $code ) {
-			return;
+			// A bare QR route with no data or an explicitly empty code
+			// cannot identify a product. Ignore ordinary page requests.
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- QR query variable presence only.
+			if ( ! get_query_var( 'adc_legacy_data' ) && ! isset( $_GET['adc_code'] ) ) {
+				// A malformed path can miss the rewrite regex, and old printed
+				// links can still reach WordPress after switching to plain URLs.
+				global $wp;
+				$path = trim( ADC_DB::get_setting( 'short_url_path', 'c' ), '/' );
+				if ( ! is_404() || '' === $path || ! preg_match( '#^' . preg_quote( $path, '#' ) . '/([^/]+)/?$#D', $wp->request, $match ) ) {
+					return;
+				}
+				$code = rawurldecode( $match[1] );
+				if ( ! preg_match( '/^[A-Za-z0-9-]{1,50}$/D', $code ) ) {
+					ADC_QR_Scan::failed( 'malformed' );
+					return;
+				}
+			}
 		}
 
 		// A short code alone provides no product data for review.
-		$params = array( 'error' => 'not_found' );
-		if ( ! is_string( $code ) || ! preg_match( '/^[a-zA-Z0-9-]+$/D', $code ) ) {
-			// Direct query arguments can bypass the rewrite rule. Keep the miss marker only.
-			$code = '';
-		} elseif ( ADC_Strains::get_by_code( $code ) ) {
-			$params = array( 't' => 'm' );
-		} elseif ( ADC_Edibles::get_by_code( $code ) ) {
-			$params = array( 't' => 'e' );
+		$product = ADC_QR_Scan::lookup( $code );
+		if ( $product ) {
+			$params = array(
+				't'    => 'edible' === $product['type'] ? 'e' : 'm',
+				'code' => $product['code'],
+			);
+		} else {
+			$params = array(
+				'error' => 'not_found',
+				'code'  => is_string( $code ) && preg_match( '/^[a-zA-Z0-9-]{1,50}$/D', $code ) ? $code : '',
+			);
 		}
-		$params['code'] = $code;
+		// The same link can resolve differently after deactivation.
+		nocache_headers();
 		wp_safe_redirect( self::get_calculator_url( $params ), 302 );
 		exit;
 	}
@@ -165,7 +185,7 @@ class ADC_QR_Handler {
 	 * @param int   $max   Existing inclusive upper limit.
 	 * @return bool
 	 */
-	private static function valid_quantity( $value, $max ) {
+	public static function valid_quantity( $value, $max ) {
 		return is_numeric( $value ) && preg_match( '/^[0-9]+(?:\.0+)?$/D', (string) $value ) && $value <= $max;
 	}
 
@@ -192,68 +212,48 @@ class ADC_QR_Handler {
 	}
 
 	/**
-	 * Process legacy URL and return data for calculator
+	 * Process a legacy URL and return its data for the calculator.
+	 *
+	 * @param array|null $parsed Already verified browser payload, if available.
+	 * @return array|null Legacy product if this request qualifies.
 	 */
-	public static function process_legacy_request() {
+	public static function process_legacy_request( $parsed = null ) {
 		if ( ! self::has_legacy_params() ) {
 			return null;
 		}
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- legacy QR redirect; sanitization in parse_legacy_url().
-		$parsed = self::parse_legacy_url( wp_unslash( $_GET ) );
+		$parsed = $parsed ?? self::parse_legacy_url( wp_unslash( $_GET ) );
 
 		if ( null === $parsed ) {
 			return null;
 		}
 
-		// Auto-submit to review queue if enabled.
-		if ( ADC_DB::get_setting( 'auto_submit_unknown_qr', true ) ) {
-			// Check if this exact data already exists
-			$existing = null;
-
-			if ( ! empty( $parsed['name'] ) ) {
-				if ( 'edible' === $parsed['type'] ) {
-					// Check edibles by name
-					global $wpdb;
-					$table    = ADC_DB::table( 'edibles' );
-					$existing = $wpdb->get_var(
-						$wpdb->prepare(
-							"SELECT id FROM $table WHERE name = %s",
-							$parsed['name']
-						)
-					);
-				} else {
-					// Check strains by name
-					global $wpdb;
-					$table    = ADC_DB::table( 'strains' );
-					$existing = $wpdb->get_var(
-						$wpdb->prepare(
-							"SELECT id FROM $table WHERE name = %s",
-							$parsed['name']
-						)
-					);
-				}
-			}
-
-			// Only submit if not already in database — and rate-limit only at
-			// the point a row would actually be written. Consulting the limiter
-			// on every scan (including scans of KNOWN products) burned the
-			// budget on legitimate traffic; and it must use its own counter,
-			// not the REST submit endpoint's, or members scanning codes behind
-			// the church's shared IP would 429 each other's submissions.
-			if ( ! $existing && ! empty( $parsed['name'] ) && ( $parsed['psilocybin'] > 0 || $parsed['psilocin'] > 0 || ( 'edible' === $parsed['type'] && $parsed['total_mg'] > 0 ) ) && self::scan_rate_limit_passes() ) {
-				ADC_Submissions::create(
-					array(
-						'type'       => $parsed['type'],
-						'source'     => 'qr_scan',
-						'data'       => $parsed,
-						'ip_address' => isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '',
-						// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- user agent sanitized via sanitize_text_field() after substr().
-						'user_agent' => isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( substr( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ), 0, 500 ) ) : '',
-					)
-				);
-			}
+		if ( ! ADC_DB::get_setting( 'auto_submit_unknown_qr', true ) || empty( $parsed['name'] )
+			|| ( empty( $parsed['psilocybin'] ) && empty( $parsed['psilocin'] ) ) ) {
+			return $parsed;
 		}
+
+		// The name check and quota must see the catalog that exists when
+		// this scan acquires the lock, including any just-finished import.
+		ADC_Submissions::create(
+			array(
+				'type'       => $parsed['type'],
+				'source'     => 'qr_scan',
+				'data'       => $parsed,
+				'ip_address' => isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '',
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Sanitize the bounded user agent below.
+				'user_agent' => isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( substr( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ), 0, 500 ) ) : '',
+			),
+			static function () use ( $parsed ) {
+				global $wpdb;
+				// Preserve the collection policy for known names, including a
+				// different batch. A failed lookup must never authorize a write.
+				$table = ADC_DB::table( 'edible' === $parsed['type'] ? 'edibles' : 'strains' );
+				$known = $wpdb->query( $wpdb->prepare( "SELECT id FROM $table WHERE name = %s LIMIT 1 FOR UPDATE", $parsed['name'] ) );
+				return 0 === $known && self::scan_rate_limit_passes();
+			}
+		);
 
 		return $parsed;
 	}
@@ -304,6 +304,9 @@ class ADC_QR_Handler {
 	 * @return string Full short URL.
 	 */
 	public static function get_short_url( $short_code ) {
+		if ( ! get_option( 'permalink_structure' ) ) {
+			return home_url( '/?adc_code=' . $short_code );
+		}
 		$path = ADC_DB::get_setting( 'short_url_path', 'c' );
 		return home_url( '/' . $path . '/' . $short_code );
 	}

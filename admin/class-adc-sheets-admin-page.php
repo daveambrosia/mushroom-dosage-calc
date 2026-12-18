@@ -309,8 +309,10 @@ class ADC_Sheets_Admin_Page {
 									<option value="replace" <?php selected( $settings['import_mode'], 'replace' ); ?>>Replace catalog (deactivate omitted products)</option>
 								</select>
 								<p class="description">
-									<strong>Add new:</strong> Only imports rows that don't match existing short codes or names.<br>
-									<strong>Update:</strong> Updates existing records if matched by short code or name, creates new ones otherwise.<br>
+									<strong>Add new</strong> skips matching products. <strong>Update</strong> edits them. Both modes add new products.<br>
+									Supply the existing <code>short_code</code> to rename a product or choose between duplicate names.
+									Without a code, the name and batch must identify a single match. A blank batch keeps the saved batch.
+									Rows with conflicting matches are reported and left unchanged.<br>
 									<strong>Replace</strong> updates matching products, adds new ones and deactivates omitted ones only if every row succeeds.
 									Both catalog tables must use InnoDB. Include at least one active row, a positive active amount for each active product and a piece count for each edible.
 									<strong>Replace sets omitted or blank compound amounts to zero.</strong> Use Update to retain values from omitted columns.
@@ -378,6 +380,18 @@ class ADC_Sheets_Admin_Page {
 						<li>✅ Imported: <?php echo intval( $result['imported'] ); ?></li>
 						<li>🔄 Updated: <?php echo intval( $result['updated'] ); ?></li>
 						<li>⏭️ Skipped: <?php echo intval( $result['skipped'] ); ?></li>
+						<?php if ( ! empty( $result['duplicates'] ) ) : ?>
+							<li>
+								<details>
+									<summary>Existing short codes</summary>
+									<ul>
+										<?php foreach ( $result['duplicates'] as $match ) : ?>
+											<li><?php echo esc_html( $match ); ?></li>
+										<?php endforeach; ?>
+									</ul>
+								</details>
+							</li>
+						<?php endif; ?>
 						<?php if ( ! empty( $result['deactivated'] ) ) : ?>
 							<li>🚫 Deactivated: <?php echo intval( $result['deactivated'] ); ?></li>
 						<?php endif; ?>

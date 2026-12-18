@@ -43,8 +43,9 @@ class ADC_REST_API {
 						'sanitize_callback' => 'sanitize_key',
 					),
 					'include_inactive' => array(
-						'type'    => 'boolean',
-						'default' => false,
+						'type'        => 'boolean',
+						'default'     => false,
+						'description' => 'Include inactive strains for users with manage_options.',
 					),
 					'search'           => array(
 						'type'              => 'string',
@@ -109,8 +110,9 @@ class ADC_REST_API {
 						'sanitize_callback' => 'sanitize_key',
 					),
 					'include_inactive' => array(
-						'type'    => 'boolean',
-						'default' => false,
+						'type'        => 'boolean',
+						'default'     => false,
+						'description' => 'Include inactive edibles for users with manage_options.',
 					),
 					'search'           => array(
 						'type'              => 'string',
@@ -404,19 +406,20 @@ class ADC_REST_API {
 	 * Only the bare, parameterless listing is cached — which is the sole shape
 	 * the calculator ever requests (it lazy-loads the full set and filters
 	 * client-side). Any query parameter (search, category, product_type,
-	 * potency bounds, include_inactive) skips the cache entirely, so the
-	 * transient keyspace is exactly one entry per endpoint and cannot be
-	 * inflated by an anonymous client looping arbitrary parameter values.
+	 * potency bounds, include_inactive) skips the cache entirely. Each endpoint
+	 * has one key per catalog version, so anonymous clients cannot create
+	 * unlimited transients by varying parameter values.
 	 * An earlier version md5'd the params, which let random `category` or
 	 * `min_potency` values each mint a fresh wp_options row.
 	 *
 	 * @since 2.26.1
-	 * @param string          $prefix  Transient prefix (must start with adc_rest_ so invalidation sweeps it).
-	 * @param WP_REST_Request $request Request object.
-	 * @param array           $allowed Parameter names that, if present, disable caching.
+	 * @param string          $prefix      Transient prefix (must start with adc_rest_ so invalidation sweeps it).
+	 * @param string          $version_key Model cache version option.
+	 * @param WP_REST_Request $request     Request object.
+	 * @param array           $allowed     Parameter names that, if present, disable caching.
 	 * @return string|null Cache key, or null when the response must not be cached.
 	 */
-	private static function build_cache_key( $prefix, $request, $allowed ) {
+	private static function build_cache_key( $prefix, $version_key, $request, $allowed ) {
 		$params = array_merge( array( 'search' ), $allowed );
 		foreach ( $params as $param ) {
 			$value = $request->get_param( $param );
@@ -425,7 +428,8 @@ class ADC_REST_API {
 			}
 		}
 
-		return $prefix . 'all';
+		// A read begun before deactivation can finish writing after the transient sweep.
+		return $prefix . 'all_' . (int) get_option( $version_key, 1 );
 	}
 
 	// =========== PUBLIC ENDPOINTS ===========
@@ -437,7 +441,7 @@ class ADC_REST_API {
 	 * @return WP_REST_Response
 	 */
 	public static function get_strains( $request ) {
-		$cache_key = self::build_cache_key( 'adc_rest_strains_', $request, array( 'category', 'include_inactive', 'min_potency', 'max_potency' ) );
+		$cache_key = self::build_cache_key( 'adc_rest_strains_', ADC_Strains::CACHE_VERSION_KEY, $request, array( 'category', 'include_inactive', 'min_potency', 'max_potency' ) );
 		if ( null !== $cache_key ) {
 			$cached = get_transient( $cache_key );
 			if ( false !== $cached && is_array( $cached ) ) {
@@ -446,7 +450,7 @@ class ADC_REST_API {
 		}
 
 		$category         = $request->get_param( 'category' );
-		$include_inactive = $request->get_param( 'include_inactive' );
+		$include_inactive = $request->get_param( 'include_inactive' ) && self::admin_permission_check();
 		$search           = $request->get_param( 'search' );
 		$min_potency      = $request->get_param( 'min_potency' );
 		$max_potency      = $request->get_param( 'max_potency' );
@@ -499,7 +503,7 @@ class ADC_REST_API {
 
 		$strain = ADC_Strains::get_by_code( $code );
 
-		if ( ! $strain ) {
+		if ( ! ADC_Catalog_Guard::can_view( $strain ) ) {
 			return new WP_Error( 'not_found', 'Strain not found', array( 'status' => 404 ) );
 		}
 
@@ -513,7 +517,7 @@ class ADC_REST_API {
 	 * @return WP_REST_Response
 	 */
 	public static function get_edibles( $request ) {
-		$cache_key = self::build_cache_key( 'adc_rest_edibles_', $request, array( 'product_type', 'include_inactive', 'min_potency', 'max_potency' ) );
+		$cache_key = self::build_cache_key( 'adc_rest_edibles_', ADC_Edibles::CACHE_VERSION_KEY, $request, array( 'product_type', 'include_inactive', 'min_potency', 'max_potency' ) );
 		if ( null !== $cache_key ) {
 			$cached = get_transient( $cache_key );
 			if ( false !== $cached && is_array( $cached ) ) {
@@ -522,7 +526,7 @@ class ADC_REST_API {
 		}
 
 		$product_type     = $request->get_param( 'product_type' );
-		$include_inactive = $request->get_param( 'include_inactive' );
+		$include_inactive = $request->get_param( 'include_inactive' ) && self::admin_permission_check();
 		$search           = $request->get_param( 'search' );
 		$min_potency      = $request->get_param( 'min_potency' );
 		$max_potency      = $request->get_param( 'max_potency' );
@@ -583,7 +587,7 @@ class ADC_REST_API {
 
 		$edible = ADC_Edibles::get_by_code( $code );
 
-		if ( ! $edible ) {
+		if ( ! ADC_Catalog_Guard::can_view( $edible ) ) {
 			return new WP_Error( 'not_found', 'Edible not found', array( 'status' => 404 ) );
 		}
 
@@ -601,7 +605,7 @@ class ADC_REST_API {
 
 		// Try strains first
 		$strain = ADC_Strains::get_by_code( $code );
-		if ( $strain ) {
+		if ( ADC_Catalog_Guard::can_view( $strain ) ) {
 			return rest_ensure_response(
 				array(
 					'type' => 'strain',
@@ -612,7 +616,7 @@ class ADC_REST_API {
 
 		// Try edibles
 		$edible = ADC_Edibles::get_by_code( $code );
-		if ( $edible ) {
+		if ( ADC_Catalog_Guard::can_view( $edible ) ) {
 			return rest_ensure_response(
 				array(
 					'type' => 'edible',
@@ -879,7 +883,8 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function admin_update_strain( $request ) {
-		$id   = $request->get_param( 'id' );
+		// A copied product may carry its original ID. Only the route identifies the target.
+		$id   = $request->get_url_params()['id'] ?? 0;
 		$data = $request->get_json_params();
 
 		$result = ADC_Strains::update( $id, $data );
@@ -905,7 +910,7 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function admin_delete_strain( $request ) {
-		$id     = $request->get_param( 'id' );
+		$id     = $request->get_url_params()['id'] ?? 0;
 		$result = ADC_Strains::delete( $id );
 
 		if ( is_wp_error( $result ) ) {
@@ -946,7 +951,7 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function admin_update_edible( $request ) {
-		$id   = $request->get_param( 'id' );
+		$id   = $request->get_url_params()['id'] ?? 0;
 		$data = $request->get_json_params();
 
 		$result = ADC_Edibles::update( $id, $data );
@@ -972,7 +977,7 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function admin_delete_edible( $request ) {
-		$id     = $request->get_param( 'id' );
+		$id     = $request->get_url_params()['id'] ?? 0;
 		$result = ADC_Edibles::delete( $id );
 
 		if ( is_wp_error( $result ) ) {

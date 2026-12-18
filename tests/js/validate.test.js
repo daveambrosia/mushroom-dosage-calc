@@ -131,6 +131,43 @@ describe('submitToChurch', () => {
 		expect(body.data.psilocybin).toBe(5000);
 	});
 
+	it.each([
+		'This product already exists. Use short code TEST-001.',
+		'This product is already in the catalog.'
+	])('BUG-027 passes through the duplicate rejection without marking a submission successful', async message => {
+		window.fetch = vi.fn().mockResolvedValue({
+			ok: false, status: 409,
+			json: async () => ({ code: 'duplicate_product', message })
+		});
+		const result = await MakerQR.submitToChurch({
+			type: 'strain', fields: { name: 'Sample', psilocybin: 5000 }
+		}, window);
+		expect(result).toEqual({ success: false, error: 'duplicate_product', message });
+	});
+
+	it('BUG-031 returns only the pending conflict and its generic review message', async () => {
+		const message = 'This product is already awaiting review.';
+		window.fetch = vi.fn().mockResolvedValue({
+			ok: false, status: 409,
+			json: async () => ({ code: 'duplicate_pending', message, data: { status: 409 } })
+		});
+		const result = await MakerQR.submitToChurch({
+			type: 'strain', fields: { name: 'Sample', psilocybin: 5000 }, makerEmail: 'fixture@example.org'
+		}, window);
+		expect(result).toEqual({ success: false, error: 'duplicate_pending', message });
+	});
+
+	it('BUG-027 does not present unrelated conflict errors as an existing product', async () => {
+		window.fetch = vi.fn().mockResolvedValue({
+			ok: false, status: 409,
+			json: async () => ({ code: 'busy', message: 'Temporary failure' })
+		});
+		const result = await MakerQR.submitToChurch({
+			type: 'strain', fields: { name: 'Sample', psilocybin: 5000 }
+		}, window);
+		expect(result).toEqual({ success: false, error: 'server_error' });
+	});
+
 	it('returns rate_limited on 429', async () => {
 		window.fetch = vi.fn(() => Promise.resolve({
 			ok: false, status: 429,

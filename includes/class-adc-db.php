@@ -89,15 +89,20 @@ class ADC_DB {
 		// Type prefix
 		$type_prefix = ( 'edible' === $type ) ? 'ZD-E-' : 'ZD-';
 
-		// Find next number
-		$table   = ( 'edible' === $type ) ? self::table( 'edibles' ) : self::table( 'strains' );
+		// Both catalogs use the same short-link namespace. A manually supplied
+		// code in either one can reserve part of the generated sequence.
+		$strains = self::table( 'strains' );
+		$edibles = self::table( 'edibles' );
 		$pattern = $type_prefix . $prefix . '-%';
-
-		$max = $wpdb->get_var(
+		$max     = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT MAX(CAST(SUBSTRING_INDEX(short_code, '-', -1) AS UNSIGNED)) 
-             FROM $table 
-             WHERE short_code LIKE %s",
+				"SELECT MAX(CAST(SUBSTRING_INDEX(short_code, '-', -1) AS UNSIGNED))
+				FROM (
+					SELECT short_code FROM $strains WHERE short_code LIKE %s
+					UNION ALL
+					SELECT short_code FROM $edibles WHERE short_code LIKE %s
+				) AS catalog_codes",
+				$pattern,
 				$pattern
 			)
 		);
@@ -106,6 +111,95 @@ class ADC_DB {
 		$number = str_pad( (string) $next, 3, '0', STR_PAD_LEFT );
 
 		return $type_prefix . $prefix . '-' . $number;
+	}
+
+	/**
+	 * Check a code against both tables while the catalog writer owns the lock.
+	 *
+	 * @param string     $type     Product type.
+	 * @param array      $data     Sanitized proposed record.
+	 * @param array|null $existing Original record, if editing.
+	 * @return true|WP_Error
+	 */
+	public static function validate_short_code( $type, $data, $existing ) {
+		global $wpdb;
+		$code = $data['short_code'];
+		// An old code may exist in both catalogs. Always allow an admin to
+		// take that product offline without having to change its printed code.
+		if ( empty( $data['is_active'] ) && ( $existing['short_code'] ?? null ) === $code ) {
+			return true;
+		}
+		$table = self::table( 'edible' === $type ? 'edibles' : 'strains' );
+		$other = self::table( 'edible' === $type ? 'strains' : 'edibles' );
+		$count = $wpdb->query(
+			$wpdb->prepare(
+				"SELECT id FROM $table WHERE short_code = %s AND id != %d
+				UNION ALL SELECT id FROM $other WHERE short_code = %s",
+				$code,
+				$existing['id'] ?? 0,
+				$code
+			)
+		);
+		if ( false === $count ) {
+			return new WP_Error( 'catalog_lookup_failed', 'Could not verify the short code. Please try again.' );
+		}
+		if ( $count ) {
+			return new WP_Error( 'validation_error', 'Short code already exists' );
+		}
+		return true;
+	}
+
+	/**
+	 * Read comparable products in age order without loading private notes.
+	 * Locking reads see current rows even inside an outer transaction.
+	 *
+	 * @param string $type     Product type.
+	 * @param array  $amounts  Normalized compound amounts in stored units.
+	 * @return array|WP_Error
+	 */
+	public static function product_candidates( $type, $amounts ) {
+		global $wpdb;
+		$table   = self::table( 'edible' === $type ? 'edibles' : 'strains' );
+		$details = 'edible' === $type ? 'brand, product_type, pieces_per_package' : 'category';
+		$fields  = implode( ', ', ADC_Constants::COMPOUNDS );
+		$count   = $wpdb->query(
+			$wpdb->prepare(
+				"SELECT id, short_code, name, batch_number, is_active, extra_compounds, $details, $fields
+				FROM $table WHERE COALESCE(psilocybin, 0) = %d AND COALESCE(psilocin, 0) = %d
+				ORDER BY created_at, id FOR UPDATE",
+				$amounts['psilocybin'],
+				$amounts['psilocin']
+			)
+		);
+		if ( false === $count ) {
+			return new WP_Error( 'catalog_lookup_failed', 'Could not check for existing products. Please try again.' );
+		}
+		return $wpdb->last_result;
+	}
+
+	/**
+	 * Advance the shared model and REST version in one database statement.
+	 * A request may have loaded an older alloptions value before acquiring
+	 * the catalog lock. Reusing a version could republish a deactivated row.
+	 *
+	 * @param string $key Model cache version option name.
+	 */
+	public static function bump_catalog_version( $key ) {
+		global $wpdb;
+		$result = $wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO $wpdb->options (option_name, option_value, autoload) VALUES (%s, '2', 'yes')
+				ON DUPLICATE KEY UPDATE option_value = GREATEST(1, CAST(option_value AS UNSIGNED)) + 1",
+				$key
+			)
+		);
+		wp_cache_delete( $key, 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		if ( false === $result ) {
+			// Retry through the options API after removing any stale cached value.
+			update_option( $key, (int) get_option( $key, 1 ) + 1, true );
+		}
 	}
 
 	/**

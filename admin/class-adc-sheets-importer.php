@@ -255,6 +255,7 @@ class ADC_Sheets_Importer {
 			'imported'    => 0,
 			'updated'     => 0,
 			'skipped'     => 0,
+			'duplicates'  => array(),
 			'deactivated' => 0,
 			'errors'      => array(),
 			'success'     => false,
@@ -296,35 +297,36 @@ class ADC_Sheets_Importer {
 			return $result;
 		}
 
-		if ( 'replace' === $mode ) {
-			$changes = self::replace_catalog( $type, $data['rows'], $column_map );
-			if ( is_wp_error( $changes ) ) {
-				$result['errors'][] = $changes->get_error_message();
+		// Fetch outside the lock. Protect each snapshot until the last write.
+		$changes = ADC_Catalog_Guard::with_lock(
+			static function () use ( $type, $mode, $data, $column_map, $result ) {
+				if ( 'replace' === $mode ) {
+					return self::replace_catalog( $type, $data['rows'], $column_map );
+				}
+
+				$catalog = self::partial_catalog( $type, $data['rows'], $column_map );
+				if ( is_wp_error( $catalog ) ) {
+					return $catalog;
+				}
+				foreach ( $data['rows'] as $idx => $row ) {
+					$row_result = self::process_row( $row, $column_map, $type, $mode, $catalog );
+					if ( is_wp_error( $row_result ) ) {
+						$result['errors'][] = sprintf( 'Row %d: %s', $idx + 2, $row_result->get_error_message() );
+						continue;
+					}
+					if ( 'skipped' === $row_result ) {
+						$result['duplicates'][] = sprintf( 'Row %d skipped. Existing short code %s.', $idx + 2, $catalog['skipped_code'] );
+					}
+					++$result[ $row_result ];
+				}
 				return $result;
 			}
-			$result = array_merge( $result, $changes );
-		} else {
-			foreach ( $data['rows'] as $idx => $row ) {
-				$row_result = self::process_row( $row, $column_map, $type, $mode );
-
-				if ( is_wp_error( $row_result ) ) {
-					$result['errors'][] = sprintf( 'Row %d: %s', $idx + 2, $row_result->get_error_message() );
-					continue;
-				}
-
-				switch ( $row_result ) {
-					case 'imported':
-						++$result['imported'];
-						break;
-					case 'updated':
-						++$result['updated'];
-						break;
-					case 'skipped':
-						++$result['skipped'];
-						break;
-				}
-			}
+		);
+		if ( is_wp_error( $changes ) ) {
+			$result['errors'][] = $changes->get_error_message();
+			return $result;
 		}
+		$result = array_merge( $result, $changes );
 
 		// Clear caches
 		if ( 'strain' === $type ) {
@@ -341,7 +343,8 @@ class ADC_Sheets_Importer {
 			ADC_Google_Sheets::record_sync_time();
 		}
 
-		$result['success'] = true;
+		// Keep a mixed import's counts and row errors visible in the admin log.
+		$result['success'] = empty( $result['errors'] ) || $result['imported'] + $result['updated'] + $result['skipped'] > 0;
 
 		return $result;
 	}
@@ -484,7 +487,8 @@ class ADC_Sheets_Importer {
 			if ( $replace && ! $data['is_active'] && ! in_array( $val, array( '0', 'no', 'false', 'inactive', 'n' ), true ) ) {
 				return new WP_Error( 'invalid_status', 'Unrecognized active status.' );
 			}
-		} else {
+		} elseif ( $replace ) {
+			// Partial imports let the models retain visibility on updates and default new products to active.
 			$data['is_active'] = 1;
 		}
 
@@ -495,124 +499,220 @@ class ADC_Sheets_Importer {
 	}
 
 	/**
+	 * Reserve explicit short codes before any generated code can claim one.
+	 * Include inactive products and fail closed if either catalog cannot be read.
+	 *
+	 * @param string $type       Catalog model.
+	 * @param array  $rows       Parsed sheet rows.
+	 * @param array  $column_map DB column => sheet header mapping.
+	 * @return array|WP_Error Product identities and reserved codes, or a lookup error.
+	 */
+	private static function partial_catalog( $type, $rows, $column_map ) {
+		global $wpdb;
+		$table = ADC_DB::table( 'edible' === $type ? 'edibles' : 'strains' );
+		$other = ADC_DB::table( 'edible' === $type ? 'strains' : 'edibles' );
+		if ( false === $wpdb->query( "SELECT id, short_code, name, batch_number FROM $table" ) ) {
+			return new WP_Error( 'lookup_failed', 'Could not read the catalog. Import stopped.' );
+		}
+		$catalog = array();
+		foreach ( $wpdb->last_result as $item ) {
+			self::index_product( $catalog, $item->id, $item->short_code, self::clean_label( $item->name ), self::clean_label( $item->batch_number ?? '' ) );
+		}
+		if ( false === $wpdb->query( "SELECT short_code FROM $other" ) ) {
+			return new WP_Error( 'lookup_failed', 'Could not verify short codes in the other catalog. Import stopped.' );
+		}
+		foreach ( $wpdb->last_result as $item ) {
+			$catalog['other_codes'][ strtoupper( $item->short_code ) ] = true;
+		}
+		if ( isset( $column_map['short_code'] ) ) {
+			$codes                  = array_column( $rows, $column_map['short_code'] );
+			$catalog['sheet_codes'] = array_count_values( array_map( 'strtoupper', $codes ) );
+		}
+		return $catalog;
+	}
+
+	/**
 	 * Process a single row in add-new or update mode.
 	 *
-	 * @param array  $row        Row data keyed by sheet header.
-	 * @param array  $column_map DB column => sheet header mapping.
-	 * @param string $type       'strain' or 'edible'.
-	 * @param string $mode       Import mode.
+	 * @param array      $row        Row data keyed by sheet header.
+	 * @param array      $column_map DB column => sheet header mapping.
+	 * @param string     $type       'strain' or 'edible'.
+	 * @param string     $mode       Import mode.
+	 * @param array|null $catalog    Product identities shared across rows of this import.
 	 * @return string|WP_Error 'imported', 'updated', 'skipped', or WP_Error.
 	 */
-	private static function process_row( $row, $column_map, $type, $mode ) {
+	private static function process_row( $row, $column_map, $type, $mode, &$catalog = null ) {
+		global $wpdb;
 		$data = self::map_row( $row, $column_map, $type );
 		if ( is_wp_error( $data ) ) {
 			return $data;
 		}
 
-		// Look up existing by short_code if provided
-		$existing   = null;
-		$short_code = $data['short_code'] ?? '';
-
-		if ( 'strain' === $type ) {
-			if ( $short_code ) {
-				$existing = self::find_by_short_code( $type, $short_code );
-			}
-			if ( ! $existing ) {
-				// Also try matching by name
-				$existing = self::find_by_name( $type, $data['name'] );
-			}
+		$data['name'] = self::clean_label( $data['name'] );
+		$batch        = self::clean_label( $data['batch_number'] ?? '' );
+		$code         = $data['short_code'] ?? '';
+		if ( '' === $data['name'] ) {
+			return new WP_Error( 'missing_name', 'Name is empty.' );
+		}
+		if ( '' !== $code && ( '0' === $code || ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $code ) ) ) {
+			return new WP_Error( 'invalid_code', 'Invalid short code.' );
+		}
+		if ( '' === $batch ) {
+			unset( $data['batch_number'] );
 		} else {
-			if ( $short_code ) {
-				$existing = self::find_by_short_code( $type, $short_code );
-			}
-			if ( ! $existing ) {
-				$existing = self::find_by_name( $type, $data['name'] );
-			}
+			$data['batch_number'] = $batch;
 		}
 
+		if ( null === $catalog ) {
+			$loaded = self::partial_catalog( $type, array( $row ), $column_map );
+			if ( is_wp_error( $loaded ) ) {
+				return $loaded;
+			}
+			$catalog = $loaded;
+		}
+		if ( '' !== $code && ( $catalog['sheet_codes'][ strtoupper( $code ) ] ?? 0 ) > 1 ) {
+			return new WP_Error( 'duplicate_code', sprintf( 'Short code %s appears more than once in this sheet.', $code ) );
+		}
+
+		$name     = strtolower( remove_accents( $data['name'] ) );
+		$existing = self::match_product( $catalog, $type, $name, $batch, $code );
+		if ( is_wp_error( $existing ) ) {
+			// An exact product can be identified even when a name is ambiguous.
+			$duplicate = ADC_Catalog_Guard::check( $type, $data );
+			return is_wp_error( $duplicate ) ? $duplicate : $existing;
+		}
+		$code = $existing['short_code'] ?? $code;
+		if ( isset( $catalog['other_codes'][ strtoupper( $code ) ] ) ) {
+			return new WP_Error( 'code_conflict', 'Short code belongs to the other catalog.' );
+		}
+
+		$model = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
 		if ( $existing ) {
 			if ( 'add_new' === $mode ) {
+				// A supplied code may refer to a different namesake. Prefer the
+				// original code for the actual profile when one exists.
+				$duplicate = ADC_Catalog_Guard::check( $type, $data );
+				if ( is_wp_error( $duplicate ) && 'duplicate_product' !== $duplicate->get_error_code() ) {
+					return $duplicate;
+				}
+				$catalog['skipped_code'] = is_wp_error( $duplicate ) ? $duplicate->get_error_data()['short_code'] : $code;
 				return 'skipped';
 			}
-
-			// Update existing
-			unset( $data['short_code'] ); // Don't overwrite short_code
-			if ( 'strain' === $type ) {
-				ADC_Strains::update( $existing['id'], $data );
-			} else {
-				ADC_Edibles::update( $existing['id'], $data );
-			}
-			return 'updated';
-		}
-
-		// Create new
-		// Generate short_code if not provided
-		if ( empty( $data['short_code'] ) ) {
-			$data['short_code'] = ADC_DB::generate_short_code( 'edible' === $type ? 'edible' : 'strain', $data['name'] ?? 'Unknown' );
-		}
-
-		// Set defaults
-		if ( 'strain' === $type ) {
-			$data = wp_parse_args(
-				$data,
-				array(
-					'category'   => 'uncategorized',
-					'sort_order' => 0,
-				)
-			);
-			ADC_Strains::create( $data );
+			unset( $data['short_code'] );
+			$id = $model::update( $existing['id'], $data );
 		} else {
-			$data = wp_parse_args(
-				$data,
-				array(
-					'product_type'       => 'other',
-					'pieces_per_package' => 1,
-					'total_mg'           => 0,
-					'sort_order'         => 0,
-				)
-			);
-			ADC_Edibles::create( $data );
+			if ( '' === $code ) {
+				$code = ADC_DB::generate_short_code( $type, $data['name'] );
+				if ( $wpdb->last_error ) {
+					return new WP_Error( 'code_failed', 'Could not generate a short code.' );
+				}
+				$prefix = substr( $code, 0, strrpos( $code, '-' ) + 1 );
+				$number = (int) substr( $code, strlen( $prefix ) );
+				while ( isset( $catalog['sheet_codes'][ $code ] ) || isset( $catalog['other_codes'][ $code ] ) || isset( $catalog['codes'][ $code ] ) ) {
+					$code = $prefix . sprintf( '%03d', ++$number );
+				}
+				$data['short_code'] = $code;
+			}
+			$id = $model::create( $data );
+		}
+		if ( is_wp_error( $id ) ) {
+			return 'db_error' === $id->get_error_code() ? new WP_Error( 'write_failed', 'Could not save the product.' ) : $id;
 		}
 
-		return 'imported';
+		// A later sheet row can refer to an insert or rename from this same sync.
+		self::index_product( $catalog, $id, $code, $data['name'], $data['batch_number'] ?? $existing['batch_number'] ?? '' );
+		return $existing ? 'updated' : 'imported';
 	}
 
 	/**
-	 * Find record by short_code.
+	 * Match the model's storage format, including common spreadsheet spaces.
 	 *
-	 * @param string $type       'strain' or 'edible'.
-	 * @param string $short_code Short code to search for.
-	 * @return array|null Row data or null.
+	 * @param string $value Product name or batch.
+	 * @return string
 	 */
-	private static function find_by_short_code( $type, $short_code ) {
-		global $wpdb;
-		$table = ADC_DB::table( 'edible' === $type ? 'edibles' : 'strains' );
-		return $wpdb->get_row(
-			$wpdb->prepare(
-				"SELECT * FROM $table WHERE short_code = %s",
-				$short_code
-			),
-			ARRAY_A
-		);
+	private static function clean_label( $value ) {
+		return sanitize_text_field( str_replace( array( "\u{00A0}", "\u{202F}", "\u{2007}" ), ' ', $value ) );
 	}
 
 	/**
-	 * Find record by name (exact match).
+	 * Keep short codes and all namesakes addressable, including after a rename.
 	 *
-	 * @param string $type 'strain' or 'edible'.
-	 * @param string $name Name to search for.
-	 * @return array|null Row data or null.
+	 * @param array  $catalog Current import's product identities.
+	 * @param int    $id      Product ID.
+	 * @param string $code    Stable short code.
+	 * @param string $name    Clean product name.
+	 * @param string $batch   Clean batch number.
 	 */
-	private static function find_by_name( $type, $name ) {
-		global $wpdb;
-		$table = ADC_DB::table( 'edible' === $type ? 'edibles' : 'strains' );
-		return $wpdb->get_row(
-			$wpdb->prepare(
-				"SELECT * FROM $table WHERE name = %s",
-				$name
-			),
-			ARRAY_A
+	private static function index_product( &$catalog, $id, $code, $name, $batch ) {
+		$key = strtoupper( $code );
+		if ( isset( $catalog['codes'][ $key ] ) ) {
+			$old_name = $catalog['codes'][ $key ]['name'];
+			unset( $catalog['names'][ $old_name ][ $key ] );
+		}
+		$name = strtolower( remove_accents( $name ) );
+
+		$catalog['codes'][ $key ]          = array(
+			'id'           => (int) $id,
+			'short_code'   => $code,
+			'name'         => $name,
+			'batch_number' => $batch,
 		);
+		$catalog['names'][ $name ][ $key ] = $batch;
+	}
+
+	/**
+	 * Different known batches are distinct. A blank stored batch provides
+	 * no evidence for choosing one of several namesakes.
+	 *
+	 * @param array  $matches Short codes mapped to batch numbers for this name.
+	 * @param string $batch   Sheet batch number, if supplied.
+	 * @return array Compatible candidates.
+	 */
+	private static function matching_batches( $matches, $batch ) {
+		if ( '' === $batch || ( ! in_array( $batch, $matches, true ) && in_array( '', $matches, true ) ) ) {
+			return $matches;
+		}
+		return array_filter( $matches, static fn( $saved ) => $batch === $saved );
+	}
+
+	/**
+	 * Resolve an explicit code or an unambiguous name and batch.
+	 *
+	 * @param array  $catalog Current import's product identities.
+	 * @param string $type    Catalog model.
+	 * @param string $name    Normalized name key.
+	 * @param string $batch   Clean batch number.
+	 * @param string $code    Supplied short code, if any.
+	 * @return array|WP_Error|null Existing product, conflict, or a new product.
+	 */
+	private static function match_product( $catalog, $type, $name, $batch, $code ) {
+		$key      = strtoupper( $code );
+		$existing = $catalog['codes'][ $key ] ?? null;
+		$matches  = self::matching_batches( $catalog['names'][ $name ] ?? array(), $batch );
+
+		// Historical strain labels sometimes omit "mcg" in a final amount.
+		// Require a matching code to confirm that rename. Keep the numeric text intact.
+		if ( 'strain' === $type && preg_match( '/^(.+ \(\d+(?:,\d{3})*)( mcg)?\)$/D', $name, $parts ) ) {
+			$alternate = $parts[1] . ( isset( $parts[2] ) ? ')' : ' mcg)' );
+			$legacy    = self::matching_batches( $catalog['names'][ $alternate ] ?? array(), $batch );
+			if ( $legacy && ! isset( $matches[ $key ] ) && ! isset( $legacy[ $key ] ) ) {
+				return new WP_Error( 'legacy_label', 'A similar strain label differs only by the mcg unit. Verify the short code.' );
+			}
+		}
+		if ( '' !== $code ) {
+			if ( $matches && ! isset( $matches[ $key ] ) ) {
+				return new WP_Error( 'code_conflict', 'Short code conflicts with an existing product. Check the name and code.' );
+			}
+			if ( $existing && '' !== $batch && '' !== $existing['batch_number'] && $batch !== $existing['batch_number'] ) {
+				return new WP_Error( 'batch_conflict', 'Short code belongs to a different batch.' );
+			}
+			return $existing;
+		}
+
+		if ( count( $matches ) > 1 ) {
+			return new WP_Error( 'ambiguous_name', 'Multiple products match this name. Supply the short code or a unique batch.' );
+		}
+		return $matches ? $catalog['codes'][ array_key_first( $matches ) ] : null;
 	}
 
 	/**
@@ -729,6 +829,7 @@ class ADC_Sheets_Importer {
 
 		$matched = array();
 		$staged  = array();
+		$seen    = array();
 		$counts  = array(
 			'imported'    => 0,
 			'updated'     => 0,
@@ -743,7 +844,9 @@ class ADC_Sheets_Importer {
 				$existing = reset( $matches );
 			}
 			if ( $matches && ! isset( $matches[ $existing->id ?? 0 ] ) ) {
-				return new WP_Error( 'ambiguous_match', sprintf( 'Row %d: Ambiguous name or conflicting short code.', $idx + 2 ) );
+				$duplicate = ADC_Catalog_Guard::check( $type, $data );
+				$message   = is_wp_error( $duplicate ) ? $duplicate->get_error_message() : 'Ambiguous name or conflicting short code.';
+				return new WP_Error( 'ambiguous_match', sprintf( 'Row %d: %s', $idx + 2, $message ) );
 			}
 
 			$target_code = $existing ? strtoupper( $existing->short_code ) : $code;
@@ -786,6 +889,10 @@ class ADC_Sheets_Importer {
 				if ( is_int( $value ) && $value > 4294967295 ) {
 					return new WP_Error( 'invalid_number', sprintf( 'Row %d: Number out of range in %s.', $idx + 2, $field ) );
 				}
+			}
+			$reserved = ADC_Catalog_Guard::reserve( $type, $prepared, $seen );
+			if ( is_wp_error( $reserved ) ) {
+				return new WP_Error( 'invalid_row', sprintf( 'Row %d: %s', $idx + 2, $reserved->get_error_message() ) );
 			}
 			$staged[ $idx ] = array( $existing->id ?? null, $prepared );
 		}
@@ -837,6 +944,9 @@ class ADC_Sheets_Importer {
 			$body .= "  Skipped: {$result['skipped']}\n";
 			if ( $result['deactivated'] ) {
 				$body .= "  Deactivated: {$result['deactivated']}\n";
+			}
+			foreach ( $result['duplicates'] ?? array() as $match ) {
+				$body .= "    $match\n";
 			}
 			if ( ! empty( $result['errors'] ) ) {
 				$body .= "  Errors:\n";

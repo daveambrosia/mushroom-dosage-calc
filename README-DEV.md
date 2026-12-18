@@ -2,7 +2,7 @@
 
 ## Setup
 
-This guide covers plugin 2.26.2 and database schema 2.1.0.
+This guide covers plugin 2.26.3 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3 and Node.js 22 as in CI, with Composer 2 and npm. Run from the
@@ -82,7 +82,8 @@ wp_adc_compounds         # Tryptamine compound definitions
 wp_adc_blacklist         # Blocked IPs/emails
 ```
 
-Use the current site's table prefix in place of `wp_`. On multisite,
+Use `ADC_DB::table( 'strains' )` and `ADC_DB::table( 'edibles' )` to resolve
+the catalog names with the current site's prefix. On multisite,
 `switch_blog` runs `ADC_DB::init` when switching or restoring sites.
 
 ## Development checks
@@ -131,11 +132,103 @@ Routes below use the `adc/v1` namespace. See `includes/class-adc-rest-api.php`.
 | GET `/strains` | `category` | mcg/g |
 | GET `/edibles` | `product_type` | mcg/piece |
 
-Both accept `search`, `include_inactive` and inclusive integer bounds
+Both accept `search` and inclusive integer bounds
 `min_potency` and `max_potency`. Each bound compares **psilocybin plus
 psilocin**. A row with 4000 and 709 matches both bounds set to 4709.
-Unfiltered lists can reuse five-minute REST transients. Filtered requests
+
+GET `/strains/{code}`, `/edibles/{code}` and `/lookup/{code}` return 404 for
+inactive products unless the caller has `manage_options`. Lookup checks
+strains first and returns `type` and `data`. Only callers with that capability
+can include inactive rows in lists with `include_inactive=true`. Administrators
+can also inspect inactive rows in wp-admin. Public calculator presets and
+short links resolve only active products, even for logged-in administrators.
+Short link redirects are uncached.
+
+Public catalog GET responses require revalidation before reuse. Admin
+responses use `private, no-store`. Unfiltered active lists can reuse
+five-minute REST transients keyed by the model cache version. Filters
 bypass persistent list caching in both the REST and model layers.
+
+### QR failures
+
+The **QR failures** submenu requires `manage_options` and has no public API.
+The site option `adc_qr_failure_log` groups missing codes, inactive products
+and wrong product types by reason and case-insensitive code, preserving the
+first spelling. Malformed links and invalid compact or legacy links group
+by reason alone. Each group tracks count and last seen. The log stores no
+raw payloads or visitor data. Invalid QR payloads never enter the submission queue.
+
+Counts include repeat opens. Only front-end GET requests reaching the plugin
+count, so page caches and database contention can leave gaps. The log keeps
+the 500 most recently seen groups. Reads, writes and WordPress’s daily
+`wp_scheduled_delete` hook prune groups 90 days after their last occurrence.
+
+The generator preserves plain permalink queries. Older printed links such
+as `?page_id=123?code=ABC&type=trains` still work. A typed link resolves
+only in the requested catalog and uses the stored spelling of the code.
+When an old code belongs to both an active strain and an active edible,
+the generator includes the product type for both, even in short mode.
+An existing untyped short link still opens the active strain first.
+
+The picker uses a `catalog:` prefix internally for catalog codes named
+`custom` or starting with `user-`, `scan-` or `shared-`. This keeps QR
+selections, defaults and shares separate from saved local products.
+Printed codes and the keys for existing local records stay unchanged.
+
+### Catalog writes and duplicates
+
+REST updates and deletes for strains and edibles use only the ID in the URL
+path. IDs in the query or request body cannot change the target.
+
+`ADC_Catalog_Guard::with_lock()` uses one named database lock per site for
+both catalogs. Creates, edits, imports, submission checks and approvals hold
+it across validation and saving. CSV restore and Sheets Replace also check
+for duplicates among staged rows under the lock.
+
+Compare active and inactive products by normalized name, batch and all
+compound amounts, plus strain category or edible brand, product type and
+pieces per package. Ignore case and extra spacing in labels and treat final
+strain quantities such as `(1,000)` and `(1,000 mcg)` as equivalent. A new
+code or a different visibility setting cannot bypass the check, even in
+CSV and JSON modes that import all rows. Existing duplicates remain in
+place. No schema migration is required.
+
+Check public submissions before queueing and again at approval. The public
+form supplies no admin category or product type, so omit that field from
+the comparison. Duplicate feedback names the oldest matching code visible
+to the caller. An inactive-only match gives visitors a generic message.
+If an active strain shares the matching edible's code, the message shows
+the code and directs the visitor to Edibles. That response omits the
+standalone `short_code` field to avoid suggesting a link to the strain.
+
+### Pending submissions
+
+Under the catalog lock, `ADC_Submissions::create()` checks the catalog first,
+then pending rows of the same kind (strain or edible) across all sources.
+Both checks and the catalog check at approval use the same product fields
+described above, ignoring strain category and edible product type even if
+an administrator supplies them. Older rows that cannot be normalized still
+need manual review.
+
+A manual submission that matches any pending row returns a generic
+HTTP 409 (`duplicate_pending`) without revealing submitter details.
+When a qualifying legacy QR link matches a pending QR product, increment
+`data._adc_qr_scans` on the oldest matching QR row, even if an older
+manual match exists. The count defaults to one. Repeat scans keep the
+original row's visitor fields, store no further visitor details and send
+no additional email. A manual-only match stays unchanged.
+
+Legacy QR requests can wait up to one second for the catalog lock.
+Check for an existing catalog name under that lock before charging the
+scan quota. Only eligible legacy opens reaching the queue count. Rate
+limits, lock timeouts and disabled collection can exclude visits.
+Successful short-code opens and compact links are outside this counter.
+
+In wp-admin, combine a status filter with **All sources**, **Manual
+submissions** or **QR scans**. Filter counts represent rows. Each QR row
+shows its own scan count. **All sources** includes older unknown sources.
+The queue shows up to 100 rows per page. Search filters the current page
+in both layouts. Hidden rows are excluded from bulk actions.
 
 ### Manual submissions
 
@@ -179,7 +272,7 @@ sends no email. The redirect shows an error with guidance and hides
 previous results until the user makes a valid selection.
 
 Manual submissions can return 400 for invalid input, 403 when disabled,
-413 for oversized data and 429 for rate limiting. Admin catalog writes
+409 for duplicates, 413 for oversized data and 429 for rate limiting. Admin catalog writes
 map model validation errors to 400. Storage failures remain server errors.
 
 ## Import and recovery
@@ -191,6 +284,21 @@ map model validation errors to 400. Storage failures remain server errors.
   codes and visibility. Both catalog tables must use InnoDB. Resolve code
   conflicts before retrying. Use ordinary import modes for older files
   lacking restore fields.
+- All three Sheets modes acquire the shared catalog lock after fetching
+  the sheet. A busy or unavailable lock stops the import before any writes.
+- Sheets **Update** edits matching products and **Add New** skips them.
+  Both insert new products and include earlier successful rows in later
+  matches. Without a short code, the importer looks for a unique match by
+  normalized name and batch. Distinct known batches stay separate. A blank
+  batch preserves the saved batch. Omitting the status column preserves
+  visibility on update.
+- Supply the existing short code to select among namesakes or confirm a
+  rename. This includes strain labels whose final quantity differs only
+  by the unit, such as `(1,000)` and `(1,000 mcg)`. Updates keep saved codes.
+  Generated codes avoid both catalogs and codes supplied in the sheet.
+- In these partial modes, a failed catalog lookup stops writes. Ambiguous
+  matches, repeated or conflicting codes, batch conflicts and failed saves
+  produce row errors. Successful rows remain saved.
 - Sheets **Replace** stages one catalog per transaction and locks both
   InnoDB catalogs to check short codes. Include at least one active row,
   positive active amounts for active products and a count for each edible.

@@ -168,6 +168,19 @@ class ADC_Admin {
 			array( 'ADC_QR_Generator', 'render_page' )
 		);
 
+		$qr_log = add_submenu_page(
+			'dosage-calculator',
+			__( 'QR failures', 'ambrosia-dosage-calc' ),
+			__( 'QR failures', 'ambrosia-dosage-calc' ),
+			'manage_options',
+			'dosage-calculator-qr-log',
+			array( 'ADC_Admin_QR_Log', 'render_page' )
+		);
+		if ( $qr_log ) {
+			// Send headers before WordPress prints the admin layout.
+			add_action( 'load-' . $qr_log, array( 'ADC_Admin_QR_Log', 'send_private_headers' ) );
+		}
+
 		// Submissions
 		add_submenu_page(
 			'dosage-calculator',

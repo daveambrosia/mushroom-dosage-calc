@@ -123,6 +123,20 @@
         return { product };
     }
 
+    function isLocalProductId(id) {
+        return /^(user|scan|shared)-/.test(id);
+    }
+
+    // Printed codes allow letters, digits and hyphens. Escape only collisions
+    // at catalog entry points so existing local preferences keep their meaning.
+    function catalogProductId(code) {
+        return code === 'custom' || isLocalProductId(code) ? 'catalog:' + code : code;
+    }
+
+    function findCatalogProduct(catalog, id) {
+        return catalog.find(item => catalogProductId(item.shortCode) === id);
+    }
+
     function getCustomSelection(type) {
         const edible = type === 'edible';
         const id = edible ? state.edibleId : state.strainId;
@@ -152,7 +166,7 @@
         if (!state.strainId) return null;
         const custom = getCustomSelection('strain');
         if (custom) return custom.product;
-        const strain = state.strains.find(s => s.shortCode === state.strainId);
+        const strain = findCatalogProduct(state.strains, state.strainId);
         if (strain) {
             return {
                 name: strain.name,
@@ -172,7 +186,7 @@
         if (!state.edibleId) return null;
         const custom = getCustomSelection('edible');
         if (custom) return custom.product;
-        const edible = state.edibles.find(e => e.shortCode === state.edibleId);
+        const edible = findCatalogProduct(state.edibles, state.edibleId);
         if (edible) {
             return {
                 name: edible.name, brand: edible.brand, productType: edible.productType,

@@ -386,6 +386,39 @@ class Test_ADC_Sheet_Replace extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A second short code cannot turn the same product into a second entry.
+	 *
+	 * @dataProvider models
+	 * @param string $type Catalog model.
+	 */
+	public function test_bug027_replace_rejects_identical_rows_before_deactivating_products( $type ): void {
+		$this->seed( $type, 'Keep' );
+		$before = $this->snapshot( $type );
+		$result = $this->import_sheet(
+			$type,
+			"New,5000,10,FIRST\nNEW,5000,10,SECOND",
+			200,
+			'name,psilocybin,pieces,short_code'
+		);
+		$this->assert_failed_replace( $type, $before, $result );
+		$this->assertStringContainsString( 'FIRST', $result['errors'][0] );
+	}
+
+	/**
+	 * A conflicting code in the sheet must report the code already in use.
+	 *
+	 * @dataProvider models
+	 * @param string $type Catalog model.
+	 */
+	public function test_bug027_replace_reports_original_code( $type ): void {
+		$this->seed( $type, 'Original' );
+		$before = $this->snapshot( $type );
+		$result = $this->import_sheet( $type, 'Original,700,1,NEW', 200, 'name,psilocybin,pieces,short_code' );
+		$this->assert_failed_replace( $type, $before, $result );
+		$this->assertStringContainsString( 'ORIGINAL', $result['errors'][0] );
+	}
+
+	/**
 	 * Count only actual deactivations and preserve identities on reruns.
 	 *
 	 * @dataProvider models
