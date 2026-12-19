@@ -98,13 +98,13 @@
         const scannedIds = Object.keys(state.scannedStrains);
         if (scannedIds.length > 0) {
             html += '<optgroup label="Scanned Strains (not verified by the church)">';
-            scannedIds.forEach(id => { html += `<option value="${id}">${escapeHtml(scannedLabel(state.scannedStrains[id]))}</option>`; });
+            scannedIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.scannedStrains[id]))}</option>`; });
             html += '</optgroup>';
         }
         const customIds = Object.keys(state.customStrains);
         if (customIds.length > 0) {
             html += '<optgroup label="My Strains">';
-            customIds.forEach(id => { html += `<option value="${id}">${escapeHtml(state.customStrains[id].name)}</option>`; });
+            customIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(state.customStrains[id].name)}</option>`; });
             html += '</optgroup>';
         }
         elements.strainSelect.innerHTML = html;
@@ -122,7 +122,7 @@
                 }
             }
         }
-        updateStrainTrigger();
+        elements.updateStrainTrigger?.();
     }
 
     function populateEdibleSelect() {
@@ -143,7 +143,7 @@
                 html += `<optgroup label="${escapeHtml(formatCategoryLabel(type))}">`;
                 edibles.forEach(e => {
                     const brandStr = e.brand ? ` (${escapeHtml(e.brand)})` : '';
-                    html += `<option value="${escapeHtml(catalogProductId(e.shortCode))}">${escapeHtml(e.name)}${brandStr}</option>`;
+                    html += `<option value="${escapeHtml(catalogProductId(e.shortCode))}" data-code="${escapeHtml(e.shortCode)}">${escapeHtml(e.name)}${brandStr}</option>`;
                 });
                 html += '</optgroup>';
             }
@@ -151,13 +151,13 @@
         const scannedIds = Object.keys(state.scannedEdibles);
         if (scannedIds.length > 0) {
             html += '<optgroup label="Scanned Edibles (not verified by the church)">';
-            scannedIds.forEach(id => { html += `<option value="${id}">${escapeHtml(scannedLabel(state.scannedEdibles[id]))}</option>`; });
+            scannedIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.scannedEdibles[id]))}</option>`; });
             html += '</optgroup>';
         }
         const customIds = Object.keys(state.customEdibles);
         if (customIds.length > 0) {
             html += '<optgroup label="My Edibles">';
-            customIds.forEach(id => { html += `<option value="${id}">${escapeHtml(state.customEdibles[id].name)}</option>`; });
+            customIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.customEdibles[id]))}</option>`; });
             html += '</optgroup>';
         }
         elements.edibleSelect.innerHTML = html;
@@ -175,6 +175,7 @@
                 }
             }
         }
+        elements.updateEdibleTrigger?.();
     }
 
     function updateCustomFeedback(type, select, wrapper) {
@@ -199,7 +200,7 @@
     }
 
     function updateStrainPotency() {
-        updateStrainTrigger();
+        elements.updateStrainTrigger?.();
         updateCustomFeedback('strain', elements.strainSelect, elements.customStrainWrapper);
         if (!elements.strainPotency) return;
         const strain = getCurrentStrain();
@@ -222,6 +223,7 @@
     }
 
     function updateEdibleInfo() {
+        elements.updateEdibleTrigger?.();
         updateCustomFeedback('edible', elements.edibleSelect, elements.customEdibleWrapper);
         if (!elements.edibleInfo) return;
         const edible = getCurrentEdible();

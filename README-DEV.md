@@ -6,7 +6,7 @@ The updater requires authenticated key provisioning. Run
 
 ## Setup
 
-This guide covers plugin 2.26.6 and database schema 2.1.0.
+This guide covers plugin 2.26.7 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3, Node.js 22.12 or later in the 22.x line, Composer 2 and npm.
@@ -192,12 +192,25 @@ The picker uses a `catalog:` prefix internally for catalog codes named
 selections, defaults and shares separate from saved local products.
 Printed codes and the keys for existing local records stay unchanged.
 
-`adc-strain-picker.js` builds the calculator dialog from the current strain
-options each time it opens. Only catalog options carry a printed `data-code`.
-Selecting a row dispatches the existing select change event. Keep the native
-select available on browsers without modal dialog support. In browser tests,
-use `productPicker` for visibility and `chooseProduct` to exercise real choices.
-The admin QR generator keeps its batch checkboxes and restores them on cancel.
+`adc-product-picker.js` builds a separate dialog for each enabled product
+select. `adc-events.js` supplies labels and loading checks. `adc-render.js`
+refreshes the trigger when options or product details change. Each opening
+reads the grouped options again, including local and scanned products. Only
+catalog options carry a printed `data-code`. Edible labels include the brand
+when available. Filtering runs locally. Only choosing a row dispatches the
+select’s change event. Without modal dialog support the native select stays
+visible.
+
+Keep potency conversion out of the picker. The REST catalog and saved edibles
+already contain micrograms per piece. The editor and inline inputs take
+package totals and a piece count. In browser tests, use `productPicker` for
+visibility and `chooseProduct` for clicks, then check the underlying select
+and results.
+
+In the admin QR generator, `initBatchPicker` filters the original checkboxes
+in each tab. Opening snapshots that tab’s checked items. Done updates the
+summary, while Cancel and Escape restore the snapshot. Generation still reads
+both tabs and uses the server-rendered short and direct URLs.
 
 ### Catalog writes and duplicates
 

@@ -40,7 +40,7 @@ test('BUG-024 unknown short code suspends both remembered products until a valid
     await page.reload();
     await expect(weight).toHaveValue(/\d/);
     await page.locator('#adc-tab-edibles').click();
-    await edible.selectOption('QA-EDIBLE');
+    await chooseProduct(page, 'edible', 'QA-EDIBLE');
     await expect(page.locator('#adc-edible-results .adc-result-card')).toHaveCount(5);
     await page.locator('#adc-tab-mushrooms').click();
     await chooseProduct(page, 'strain', 'user-1');
@@ -104,7 +104,7 @@ test('BUG-024 an incomplete custom edible cannot clear a missing QR warning on a
     landing.hash = 'edibles';
     await page.goto(landing.href);
     await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
-    await page.locator('#adc-edible-select').selectOption('custom');
+    await chooseProduct(page, 'edible', 'custom');
     const fields = page.locator('#adc-custom-edible-wrapper');
     await fields.locator('[data-compound="psilocybin"]').fill('5000');
     await expect(missingProduct(page)).toBeVisible();
@@ -123,7 +123,7 @@ test('BUG-024 an incomplete custom edible cannot clear a missing QR warning on a
 test('BUG-024 a known edible short code still opens its catalog results', async ({ page, baseURL }) => {
     await expect(page.locator('#adc-edible-select option[value="QA-EDIBLE"]')).toHaveCount(1);
     await page.goto(new URL('/?adc_code=QA-EDIBLE', baseURL).href);
-    await expect(page.locator('#adc-edible-select')).toBeVisible();
+    await expect(productPicker(page, 'edible')).toBeVisible();
     await expect(page.locator('#adc-edible-select')).toHaveValue('QA-EDIBLE');
     await expect(page.locator('#adc-edible-results .adc-result-card')).toHaveCount(5);
     await expect(missingProduct(page)).toHaveCount(0);
@@ -141,7 +141,7 @@ test('BUG-024 stale scan and share fields cannot override a failed lookup or a l
     await expect(missingProduct(page)).toBeVisible();
     await expect(page.locator('.adc-result-card, #adc-close-share-popup')).toHaveCount(0);
     await page.locator('#adc-tab-edibles').click();
-    await page.locator('#adc-edible-select').selectOption('QA-EDIBLE');
+    await chooseProduct(page, 'edible', 'QA-EDIBLE');
     await page.reload();
     await expect(page.locator('#adc-edible-results .adc-result-card')).toHaveCount(5);
     await expect(page.locator('#adc-close-share-popup, #adc-strain-select option[value^=scan-]')).toHaveCount(0);

@@ -45,14 +45,13 @@ async function loginAdmin(page, origin, password) {
 }
 
 function productPicker(page, kind) {
-    return page.locator(kind === 'strain' ? '#adc-strain-trigger' : '#adc-edible-select');
+    return page.locator(`#adc-${kind}-trigger`);
 }
 
 async function chooseProduct(page, kind, value) {
     const picker = productPicker(page, kind);
-    if (kind === 'edible') return picker.selectOption(value);
     await picker.click();
-    await page.locator(`#adc-strain-picker button[value="${value}"]`).click();
+    await page.locator(`#adc-${kind}-picker button[value="${value}"]`).click();
 }
 
 module.exports = { test, expect, productPicker, chooseProduct, restrictTraffic, loginAdmin };

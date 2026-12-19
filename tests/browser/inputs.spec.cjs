@@ -1,4 +1,4 @@
-const { test, expect, chooseProduct } = require('./fixture.cjs');
+const { test, expect, productPicker, chooseProduct } = require('./fixture.cjs');
 
 const adjustmentToggle = '[data-section="adjustments"] .adc-collapse-btn';
 const ranges = '#adc-mushroom-results .adc-level-mcg-inline';
@@ -151,8 +151,8 @@ for (const key of ['adc-preferences', 'adc-custom-strains', 'adc_section_collaps
         page.on('pageerror', error => errors.push(error.message));
         await page.reload();
         await page.getByRole('tab', { name: /Edibles/ }).click();
-        await expect(page.locator('#adc-edible-select')).toBeVisible();
-        await page.locator('#adc-edible-select').selectOption('scan-1');
+        await expect(productPicker(page, 'edible')).toBeVisible();
+        await chooseProduct(page, 'edible', 'scan-1');
         await expect(page.locator('#adc-edible-results .adc-result-card')).toHaveCount(5);
         await page.locator(adjustmentToggle).click();
         await expect(page.getByRole('slider', { name: 'Personal Sensitivity' })).toBeVisible();
@@ -200,7 +200,7 @@ test('BUG-021 unknown storage version stays untouched until an explicit reset', 
     await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
     await expect(page.getByText(/unrecognized.*format/i)).toBeVisible();
     await page.getByRole('tab', { name: /Edibles/ }).click();
-    await expect(page.locator('#adc-edible-select')).toBeVisible();
+    await expect(productPicker(page, 'edible')).toBeVisible();
     const storage = name => page.evaluate(key => localStorage.getItem(key), name);
     expect(await storage('adc-storage-version')).toBe('unknown');
     expect(await storage('adc-custom-strains')).toContain('user-existing');

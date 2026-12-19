@@ -36,12 +36,16 @@ For educational and spiritual purposes only.
   submission queue.
 - Verifies signed GitHub updates when configured with trusted keys.
 
-## Choosing a mushroom strain
+## Choosing a strain or edible
 
-Open **Mushroom Strain** and scroll or type part of a name or printed code.
-Check the code beside the name when two strains share a name. Select a result
-with a tap or use the arrow keys and Enter. **Clear** restores the full list.
-Close the popup to keep the current choice.
+Open **Mushroom Strain** or **Edible Product**. The list opens at your current
+choice. Scroll or type part of a name or printed code. For edibles, you can
+also search by brand. Check the brand and code when products share a name.
+
+Tap a result or use the arrow keys and Enter. **Clear** restores the full list.
+Close the popup or press Escape to keep your current choice. **Custom (Enter
+Values)**, scanned products and products saved on this device appear in the
+same list when available.
 
 ## How dosing works
 
@@ -139,8 +143,10 @@ Everything is under **Dosage Calc** in the WordPress admin menu.
   count on import; mushroom values are micrograms per gram.
 - **Generate QR Codes**: print QR codes for church products. These use short URLs of the
   form `https://your-site/c/SHORT_CODE` (the `/c/` prefix is configurable in Settings).
-  Open **Choose strains** to search by name or code. Check strains across
-  multiple searches and select **Done** to keep the batch.
+  Open **Choose strains** or **Choose edibles**. Check items across multiple
+  searches and select **Done** to keep them. **Cancel** or Escape restores
+  that tab’s previous selection. **Generate QR Codes** includes the choices
+  from both tabs.
 - **Submissions**: review, approve, or reject products submitted by members and makers.
   Approved submissions become real strains or edibles.
 

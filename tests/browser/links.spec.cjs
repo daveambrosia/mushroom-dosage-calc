@@ -39,6 +39,12 @@ for (const [type, payload] of [
         const picker = page.locator('#adc-' + type + '-select');
         await expect(productPicker(page, type)).toBeVisible();
         await expect(picker.locator('option:checked')).toHaveText('Demo');
+        await productPicker(page, type).click();
+        const scanned = page.locator('#adc-' + type + '-picker [aria-current]');
+        await expect(scanned).toHaveAccessibleDescription(/not verified by the church/);
+        await expect(scanned).toHaveText('Demo');
+        await page.keyboard.press('Escape');
+        await expect(productPicker(page, type)).toBeFocused();
 
         const cleaned = new URL(page.url());
         expect(cleaned.searchParams.has('d')).toBe(false);

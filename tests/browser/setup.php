@@ -68,3 +68,19 @@ foreach ( array(
 		}
 	}
 }
+
+// Exercise scrolling in the server-rendered batch picker and exclude a retired code.
+for ( $i = 0; $i <= 10; $i++ ) {
+	$created = ADC_Edibles::create(
+		array(
+			'name'       => 'Sample bar ' . $i,
+			'brand'      => 'North Farm',
+			'short_code' => 'SAMPLE-' . $i,
+			'psilocybin' => 1000 + $i,
+			'is_active'  => 0 !== $i,
+		)
+	);
+	if ( is_wp_error( $created ) ) {
+		WP_CLI::error( $created );
+	}
+}

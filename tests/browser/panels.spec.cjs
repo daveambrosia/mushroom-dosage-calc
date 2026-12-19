@@ -42,7 +42,7 @@ test('BUG-018 hash wins over query with both tabs and ArrowRight moves focus', a
     await mushrooms.press('ArrowRight');
     await expect(edibles).toBeFocused();
     await expect(edibles).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('#adc-edible-select')).toBeVisible();
+    await expect(productPicker(page, 'edible')).toBeVisible();
     await expect(productPicker(page, 'strain')).toBeHidden();
 });
 

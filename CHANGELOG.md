@@ -1,5 +1,10 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.26.7 — 2026-12-19
+
+- Search **Edible Product** by name, brand or printed code in a scrollable list that highlights the current choice.
+- Select edibles across searches in **Generate QR Codes** and combine them with strains in one print batch. Cancel or Escape restores the previous selection for that tab.
+
 ## 2.26.6 — 2026-12-19
 
 - Search strains by name or printed code in a scrollable popup on the calculator and in **Generate QR Codes**. The calculator highlights the current choice. The QR generator keeps selections across searches for batch printing.

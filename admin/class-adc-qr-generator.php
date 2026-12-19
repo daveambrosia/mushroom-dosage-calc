@@ -98,7 +98,7 @@ class ADC_QR_Generator {
 					
 					<div class="adc-qr-tab-content" id="adc-qr-edibles" style="display: none;">
 						<div class="adc-qr-search">
-							<input type="text" id="adc-edible-search" placeholder="Search edibles...">
+							<input type="search" id="adc-edible-search" aria-label="Search edibles by name, brand or code" placeholder="Search by name, brand or code" autocomplete="off">
 						</div>
 						<div class="adc-qr-list" id="adc-edible-list">
 							<?php foreach ( $edibles as $edible ) : ?>
@@ -109,7 +109,7 @@ class ADC_QR_Generator {
 											data-url="<?php echo esc_url( $direct ); ?>"
 											data-short-url="<?php echo esc_url( isset( $ambiguous[ strtolower( $edible['short_code'] ) ] ) ? $direct : $short_base . $edible['short_code'] ); ?>"
 											data-code="<?php echo esc_attr( $edible['short_code'] ); ?>">
-									<span class="adc-qr-item-name"><?php echo esc_html( $edible['name'] ); ?></span>
+									<span class="adc-qr-item-name"><?php echo esc_html( $edible['name'] . ( ! empty( $edible['brand'] ) ? ' (' . $edible['brand'] . ')' : '' ) ); ?></span>
 									<span class="adc-qr-item-code"><?php echo esc_html( $edible['short_code'] ); ?></span>
 								</label>
 							<?php endforeach; ?>
@@ -231,42 +231,45 @@ class ADC_QR_Generator {
 				$('#adc-qr-' + tab).show();
 			});
 			
-			// Search filtering
-			const strainSearch = $('#adc-strain-search');
-			const strainList = $('#adc-strain-list');
-			const strainStatus = $('<div role="status"></div>').insertBefore(strainList);
-			strainSearch.on('input', function() {
-				const search = this.value.trim().toLowerCase();
-				let count = 0;
-				strainList.find('.adc-qr-item').each(function() {
-					const match = this.textContent.toLowerCase().includes(search);
-					$(this).toggle(match);
-					if (match) count++;
+			function initBatchPicker(kind) {
+				const prefix = 'adc-qr-' + kind;
+				const panel = $('#' + prefix + 's');
+				const title = 'Choose ' + kind + 's';
+				const field = panel.find('input[type=search]');
+				const list = panel.find('.adc-qr-list');
+				const status = $('<div role="status"></div>').insertBefore(list);
+				field.on('input', function() {
+					const search = this.value.trim().toLowerCase();
+					let count = 0;
+					list.find('.adc-qr-item').each(function() {
+						const match = this.textContent.toLowerCase().includes(search);
+						$(this).toggle(match);
+						if (match) count++;
+					});
+					list.scrollTop(0);
+					status.text(count ? count + (count === 1 ? ' result' : ' results') : 'No matches. Try another name or code.');
 				});
-				strainList.scrollTop(0);
-				strainStatus.text(count ? count + (count === 1 ? ' result' : ' results') : 'No matches. Try another name or code.');
-			});
 
-			// Keep the original checkboxes for batch generation and older browsers.
-			const picker = document.createElement('dialog');
-			if (picker.showModal) {
-				const panel = $('#adc-qr-strains');
-				const boxes = strainList.find('input');
-				const summary = $('<div id="adc-qr-strain-summary"></div>');
-				const trigger = $('<button type="button" class="button">Choose strains</button>');
+				// Keep the original checkboxes for batch generation and older browsers.
+				const picker = document.createElement('dialog');
+				if (!picker.showModal) return;
+				const boxes = list.find('input');
+				const summary = $('<div class="adc-qr-summary"></div>').attr('id', prefix + '-summary');
+				const trigger = $('<button type="button" class="button"></button>').text(title);
 				const done = $('<button type="button" class="button button-primary">Done</button>');
 				const cancel = $('<button type="button" class="button">Cancel</button>');
 				let previous;
-				picker.id = 'adc-qr-strain-picker';
-				picker.setAttribute('aria-labelledby', 'adc-qr-strain-heading');
-				$(picker).append('<h2 id="adc-qr-strain-heading">Choose strains</h2>', panel.children(),
+				picker.id = prefix + '-picker';
+				picker.className = 'adc-qr-picker';
+				picker.setAttribute('aria-labelledby', prefix + '-heading');
+				$(picker).append($('<h2></h2>').attr('id', prefix + '-heading').text(title), panel.children(),
 					$('<div class="adc-qr-actions"></div>').append(done, cancel));
 				panel.append(trigger.attr('aria-haspopup', 'dialog'), summary, picker);
 				trigger.on('click', function() {
 					previous = boxes.filter(':checked');
-					strainSearch.val('').trigger('input');
+					field.val('').trigger('input');
 					picker.showModal();
-					strainSearch.trigger('focus');
+					field.trigger('focus');
 				});
 				done.on('click', function() {
 					const names = boxes.filter(':checked').map(function() {
@@ -282,16 +285,16 @@ class ADC_QR_Generator {
 				}
 				cancel.on('click', discardChanges);
 				picker.addEventListener('cancel', discardChanges);
-			}
-
-			$('#adc-edible-search').on('input', function() {
-				const search = $(this).val().toLowerCase();
-				$('#adc-edible-list .adc-qr-item').each(function() {
-					const name = $(this).data('name');
-					$(this).toggle(name.indexOf(search) !== -1);
+				field.on('keydown', function(event) {
+					if (event.key === 'Escape' && !event.originalEvent.isComposing) {
+						event.preventDefault();
+						discardChanges();
+					}
 				});
-			});
-			
+			}
+			initBatchPicker('strain');
+			initBatchPicker('edible');
+
 			// Generate QR codes
 			$('#adc-generate-qr').on('click', function() {
 				const selected = [];
@@ -327,7 +330,9 @@ class ADC_QR_Generator {
 					$container.append('<div class="adc-qr-size-label">' + sizeLabel + '</div>');
 					
 					if (includeLabel) {
-						$container.append('<div class="adc-qr-label"><strong>' + item.name + '</strong><br>' + item.code + '</div>');
+						$container.append($('<div class="adc-qr-label"></div>').append(
+							$('<strong></strong>').text(item.name), $('<br>'), document.createTextNode(item.code)
+						));
 					}
 					
 					$preview.append($container);

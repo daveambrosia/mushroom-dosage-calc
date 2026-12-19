@@ -319,7 +319,10 @@
         elements.sensitivitySlider?.addEventListener('input', handleSensitivityChange);
         elements.sensitivityInput?.addEventListener('change', handleSensitivityChange);
         elements.sensitivityInput?.addEventListener('blur', handleSensitivityChange);
-        initStrainPicker();
+        elements.updateStrainTrigger = initProductPicker(elements.strainSelect, 'strain',
+            'Choose a strain', 'Search by name or code', 'Strains', () => !state._strainsLoaded && !state.strains.length);
+        elements.updateEdibleTrigger = initProductPicker(elements.edibleSelect, 'edible',
+            'Choose an edible', 'Search by name, brand or code', 'Edibles', () => !state._ediblesLoaded && !state.edibles.length);
         elements.strainSelect?.addEventListener('change', handleStrainChange);
         elements.edibleSelect?.addEventListener('change', handleEdibleChange);
         elements.mcgInput?.addEventListener('input', handleConverterMcg);

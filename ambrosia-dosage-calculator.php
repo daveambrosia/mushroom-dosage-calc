@@ -4,7 +4,7 @@
  * Plugin URI: https://ambrosia.church/calculator
  * Update URI: https://github.com/daveambrosia/mushroom-dosage-calc
  * Description: Psilocybin dosage calculator with strain & edible management, QR codes, and customizable templates.
- * Version: 2.26.6
+ * Version: 2.26.7
  * Author: Church of Ambrosia
  * Author URI: https://ambrosia.church
  * License: GPL v2 or later
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'ADC_VERSION', '2.26.6' );
+define( 'ADC_VERSION', '2.26.7' );
 define( 'ADC_DB_VERSION', '2.1.0' );
 define( 'ADC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ADC_PLUGIN_URL', plugin_dir_url( __FILE__ ) );

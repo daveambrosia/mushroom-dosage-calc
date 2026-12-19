@@ -75,7 +75,7 @@ test('BUG-030 shortcode defaults use catalog entries and respect subsequent loca
     await page.locator('#adc-tab-edibles').click();
     await expect(edible.locator('option:checked')).toContainText('Reserved edible user-456');
     await expect(page.locator('#adc-edible-info')).toContainText(/7,?890 mcg/);
-    await edible.selectOption('user-456');
+    await chooseProduct(page, 'edible', 'user-456');
     await page.reload();
     await expect(edible).toHaveValue('user-456');
     await expect(page.locator('#adc-edible-info')).toContainText('654 mcg');

@@ -530,7 +530,7 @@
 	}
 
 	/* Keep search and the current result count above the scrollable catalog. */
-	#adc-calculator #adc-strain-trigger {
+	#adc-calculator .adc-product-trigger {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -539,7 +539,7 @@
 		overflow-wrap: anywhere;
 	}
 
-	#adc-strain-trigger::after {
+	.adc-product-trigger::after {
 		content: "";
 		flex: none;
 		width: .5rem;
@@ -550,7 +550,7 @@
 		transform: rotate(45deg);
 	}
 
-	#adc-strain-picker {
+	#adc-calculator .adc-product-picker {
 		width: min(30rem, 94vw);
 		height: min(36rem, 85vh);
 		height: min(36rem, 85dvh);
@@ -563,80 +563,80 @@
 		box-shadow: 0 16px 56px #0004;
 	}
 
-	#adc-calculator[data-template="glass"] #adc-strain-picker {
+	#adc-calculator[data-template="glass"] .adc-product-picker {
 		background: var(--adc-bg);
 	}
 
-	#adc-strain-picker::backdrop {
+	#adc-calculator .adc-product-picker::backdrop {
 		background: rgb(10 18 36 / 56%);
 	}
 
-	#adc-strain-picker[open] {
+	#adc-calculator .adc-product-picker[open] {
 		display: flex;
 		flex-direction: column;
 	}
 
-	#adc-strain-picker .adc-picker-header,
-	#adc-strain-picker .adc-picker-search {
+	#adc-calculator .adc-product-picker .adc-picker-header,
+	#adc-calculator .adc-product-picker .adc-picker-search {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		margin: .5rem 1rem 0;
 	}
 
-	#adc-strain-picker .adc-picker-header {
+	#adc-calculator .adc-product-picker .adc-picker-header {
 		font-size: 1.125rem;
 	}
 
-	#adc-strain-picker .adc-picker-header button {
+	#adc-calculator .adc-product-picker .adc-picker-header button {
 		font-size: 1.5rem;
 		padding: 0;
 		width: 44px;
 		min-height: 44px;
 	}
 
-	#adc-strain-picker .adc-picker-search {
+	#adc-calculator .adc-product-picker .adc-picker-search {
 		border: 1px solid var(--adc-input-border);
 		background: var(--adc-input-bg);
 		border-radius: var(--adc-radius);
 	}
 
-	#adc-strain-picker input {
+	#adc-calculator .adc-product-picker input {
 		flex: 1;
 		min-width: 0;
 		min-height: 44px;
 		font-size: 16px;
 	}
 
-	#adc-strain-picker .adc-picker-search:focus-within {
+	#adc-calculator .adc-product-picker .adc-picker-search:focus-within {
 		outline: 2px solid var(--adc-accent);
 	}
 
-	#adc-calculator #adc-strain-picker input:focus-visible {
+	#adc-calculator .adc-product-picker input:focus-visible {
 		outline: none;
 	}
 
-	#adc-strain-picker input::-webkit-search-cancel-button {
+	#adc-calculator .adc-product-picker input::-webkit-search-cancel-button {
 		display: none;
 	}
 
-	#adc-strain-picker input::placeholder {
+	#adc-calculator .adc-product-picker input::placeholder {
 		color: currentColor;
 		opacity: .75;
 	}
 
-	#adc-strain-picker [role="status"],
-	#adc-strain-picker .adc-picker-group {
+	#adc-calculator .adc-product-picker [role="status"],
+	#adc-calculator .adc-product-picker .adc-picker-group {
 		padding: .5rem 1rem;
 		font-size: .8125rem;
 	}
 
-	#adc-strain-picker .adc-picker-group {
+	#adc-calculator .adc-product-picker .adc-picker-group {
 		font-weight: bold;
 		background: var(--adc-surface-alt);
 	}
 
-	#adc-strain-picker .adc-picker-list {
+	#adc-calculator .adc-product-picker .adc-picker-list {
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scrollbar-gutter: stable;
@@ -646,7 +646,7 @@
 	/* Touch browsers often hide the scrollbar until a swipe. */
 	@supports selector(::-webkit-scrollbar) {
 		@media (pointer: coarse) {
-			#adc-strain-picker .adc-picker-list {
+			#adc-calculator .adc-product-picker .adc-picker-list {
 				scrollbar-color: auto;
 			}
 
@@ -661,7 +661,7 @@
 		}
 	}
 
-	#adc-strain-picker .adc-picker-list button {
+	#adc-calculator .adc-product-picker .adc-picker-list button {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -674,7 +674,7 @@
 		border-top: 1px solid var(--adc-surface-alt);
 	}
 
-	#adc-strain-picker .adc-picker-list span {
+	#adc-calculator .adc-product-picker .adc-picker-list span {
 		font-family: var(--adc-font-mono);
 		font-size: .8125rem;
 		font-weight: 600;
@@ -682,19 +682,19 @@
 		flex: none;
 	}
 
-	#adc-strain-picker button:hover,
-	#adc-strain-picker button:focus-visible,
-	#adc-strain-picker [aria-current] {
+	#adc-calculator .adc-product-picker button:hover,
+	#adc-calculator .adc-product-picker button:focus-visible,
+	#adc-calculator .adc-product-picker [aria-current] {
 		background: var(--adc-surface-alt);
 	}
 
-	#adc-strain-picker [aria-current] {
+	#adc-calculator .adc-product-picker [aria-current] {
 		box-shadow: inset 4px 0 var(--adc-accent);
 		font-weight: bold;
 	}
 
-	#adc-calculator #adc-strain-trigger:focus-visible,
-	#adc-calculator #adc-strain-picker button:focus-visible {
+	#adc-calculator .adc-product-trigger:focus-visible,
+	#adc-calculator .adc-product-picker button:focus-visible {
 		outline: 2px solid var(--adc-accent);
 		outline-offset: -2px;
 	}

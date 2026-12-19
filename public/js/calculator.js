@@ -690,13 +690,13 @@ function cacheElements() {
         const scannedIds = Object.keys(state.scannedStrains);
         if (scannedIds.length > 0) {
             html += '<optgroup label="Scanned Strains (not verified by the church)">';
-            scannedIds.forEach(id => { html += `<option value="${id}">${escapeHtml(scannedLabel(state.scannedStrains[id]))}</option>`; });
+            scannedIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.scannedStrains[id]))}</option>`; });
             html += '</optgroup>';
         }
         const customIds = Object.keys(state.customStrains);
         if (customIds.length > 0) {
             html += '<optgroup label="My Strains">';
-            customIds.forEach(id => { html += `<option value="${id}">${escapeHtml(state.customStrains[id].name)}</option>`; });
+            customIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(state.customStrains[id].name)}</option>`; });
             html += '</optgroup>';
         }
         elements.strainSelect.innerHTML = html;
@@ -714,7 +714,7 @@ function cacheElements() {
                 }
             }
         }
-        updateStrainTrigger();
+        elements.updateStrainTrigger?.();
     }
 
     function populateEdibleSelect() {
@@ -735,7 +735,7 @@ function cacheElements() {
                 html += `<optgroup label="${escapeHtml(formatCategoryLabel(type))}">`;
                 edibles.forEach(e => {
                     const brandStr = e.brand ? ` (${escapeHtml(e.brand)})` : '';
-                    html += `<option value="${escapeHtml(catalogProductId(e.shortCode))}">${escapeHtml(e.name)}${brandStr}</option>`;
+                    html += `<option value="${escapeHtml(catalogProductId(e.shortCode))}" data-code="${escapeHtml(e.shortCode)}">${escapeHtml(e.name)}${brandStr}</option>`;
                 });
                 html += '</optgroup>';
             }
@@ -743,13 +743,13 @@ function cacheElements() {
         const scannedIds = Object.keys(state.scannedEdibles);
         if (scannedIds.length > 0) {
             html += '<optgroup label="Scanned Edibles (not verified by the church)">';
-            scannedIds.forEach(id => { html += `<option value="${id}">${escapeHtml(scannedLabel(state.scannedEdibles[id]))}</option>`; });
+            scannedIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.scannedEdibles[id]))}</option>`; });
             html += '</optgroup>';
         }
         const customIds = Object.keys(state.customEdibles);
         if (customIds.length > 0) {
             html += '<optgroup label="My Edibles">';
-            customIds.forEach(id => { html += `<option value="${id}">${escapeHtml(state.customEdibles[id].name)}</option>`; });
+            customIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.customEdibles[id]))}</option>`; });
             html += '</optgroup>';
         }
         elements.edibleSelect.innerHTML = html;
@@ -767,6 +767,7 @@ function cacheElements() {
                 }
             }
         }
+        elements.updateEdibleTrigger?.();
     }
 
     function updateCustomFeedback(type, select, wrapper) {
@@ -791,7 +792,7 @@ function cacheElements() {
     }
 
     function updateStrainPotency() {
-        updateStrainTrigger();
+        elements.updateStrainTrigger?.();
         updateCustomFeedback('strain', elements.strainSelect, elements.customStrainWrapper);
         if (!elements.strainPotency) return;
         const strain = getCurrentStrain();
@@ -814,6 +815,7 @@ function cacheElements() {
     }
 
     function updateEdibleInfo() {
+        elements.updateEdibleTrigger?.();
         updateCustomFeedback('edible', elements.edibleSelect, elements.customEdibleWrapper);
         if (!elements.edibleInfo) return;
         const edible = getCurrentEdible();
@@ -1122,50 +1124,48 @@ function cacheElements() {
         statusEl.textContent = 'Doses updated for ' + product.name + ' at ' + lbs + ' pounds.';
     }
 /**
- * Searchable strain picker — part of calculator.js.
+ * Searchable product picker — part of calculator.js.
  * Keep the select as the source of grouped options and the native fallback.
  */
-    function updateStrainTrigger() {
-        const { strainTrigger, strainSelect } = elements;
-        if (!strainTrigger) return;
-        const option = strainSelect.selectedOptions[0] || strainSelect.options[0];
-        const code = option.dataset.code;
-        strainTrigger.textContent = option.text + (code ? ' · ' + code : '');
-        strainTrigger.disabled = !state._strainsLoaded && !state.strains.length;
-    }
-
-    function initStrainPicker() {
-        const select = elements.strainSelect;
+    function initProductPicker(select, kind, title, searchLabel, listLabel, isLoading) {
+        const prefix = 'adc-' + kind;
         const dialog = document.createElement('dialog');
         if (!select || !dialog.showModal) return;
 
         const trigger = document.createElement('button');
         trigger.type = 'button';
-        trigger.id = 'adc-strain-trigger';
-        trigger.className = 'adc-select';
+        trigger.id = prefix + '-trigger';
+        trigger.className = 'adc-select adc-product-trigger';
         trigger.setAttribute('aria-haspopup', 'dialog');
         const label = select.labels[0];
-        label.id = 'adc-strain-label';
+        label.id = prefix + '-label';
         label.htmlFor = trigger.id;
         trigger.setAttribute('aria-labelledby', label.id + ' ' + trigger.id);
         select.hidden = true;
         select.after(trigger);
-        elements.strainTrigger = trigger;
-        updateStrainTrigger();
 
-        dialog.id = 'adc-strain-picker';
-        dialog.setAttribute('aria-labelledby', 'adc-picker-title');
+        function updateTrigger() {
+            const option = select.selectedOptions[0] || select.options[0];
+            const code = option.dataset.code;
+            trigger.textContent = option.text + (code ? ' · ' + code : '');
+            trigger.disabled = isLoading();
+        }
+        updateTrigger();
+
+        dialog.id = prefix + '-picker';
+        dialog.className = 'adc-product-picker';
+        dialog.setAttribute('aria-labelledby', prefix + '-picker-title');
         dialog.innerHTML = `
             <div class="adc-picker-header">
-                <strong id="adc-picker-title">Choose a strain</strong>
-                <button type="button" aria-label="Close strain picker">×</button>
+                <strong id="${prefix}-picker-title">${title}</strong>
+                <button type="button" aria-label="Close ${kind} picker">×</button>
             </div>
             <div class="adc-picker-search">
-                <input type="search" aria-label="Search by name or code" placeholder="Search by name or code" autocomplete="off" autofocus>
+                <input type="search" aria-label="${searchLabel}" placeholder="${searchLabel}" autocomplete="off" autofocus>
                 <button type="button" aria-label="Clear search" hidden>Clear</button>
             </div>
             <div role="status"></div>
-            <div class="adc-picker-list" role="region" aria-label="Strains"></div>`;
+            <div class="adc-picker-list" role="region" aria-label="${listLabel}"></div>`;
         elements.calculator.append(dialog);
         const search = dialog.querySelector('input');
         const clear = dialog.querySelector('.adc-picker-search button');
@@ -1185,7 +1185,7 @@ function cacheElements() {
                 if (option.parentElement !== select && option.parentElement !== group) {
                     group = option.parentElement;
                     heading = document.createElement('div');
-                    heading.id = 'adc-picker-group-' + count;
+                    heading.id = prefix + '-picker-group-' + count;
                     heading.className = 'adc-picker-group';
                     heading.textContent = group.label;
                     results.append(heading);
@@ -1207,7 +1207,7 @@ function cacheElements() {
             list.replaceChildren(results);
             list.scrollTop = 0;
             status.textContent = count ? count + (count === 1 ? ' result' : ' results')
-                : query ? 'No matches. Try another name or code.' : 'No strains available.';
+                : query ? 'No matches. Try another name or code.' : 'No ' + listLabel.toLowerCase() + ' available.';
         }
 
         trigger.addEventListener('click', () => {
@@ -1236,7 +1236,14 @@ function cacheElements() {
             select.dispatchEvent(new window.Event('change', { bubbles: true }));
         });
         dialog.addEventListener('keydown', e => {
-            if (e.isComposing || (e.target !== search && !list.contains(e.target))) return;
+            if (e.isComposing) return;
+            // A search input can consume Escape to clear just its text.
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                dialog.close();
+                return;
+            }
+            if (e.target !== search && !list.contains(e.target)) return;
             if (e.key === 'Enter' && e.target === search) {
                 e.preventDefault();
                 const matches = list.querySelectorAll('button');
@@ -1252,6 +1259,7 @@ function cacheElements() {
             else if (index === 0) search.focus();
             else rows[index < 0 ? rows.length - 1 : index - 1]?.focus();
         });
+        return updateTrigger;
     }
 /**
  * Modals & Sharing — Part of calculator.js
@@ -2741,7 +2749,10 @@ function cacheElements() {
         elements.sensitivitySlider?.addEventListener('input', handleSensitivityChange);
         elements.sensitivityInput?.addEventListener('change', handleSensitivityChange);
         elements.sensitivityInput?.addEventListener('blur', handleSensitivityChange);
-        initStrainPicker();
+        elements.updateStrainTrigger = initProductPicker(elements.strainSelect, 'strain',
+            'Choose a strain', 'Search by name or code', 'Strains', () => !state._strainsLoaded && !state.strains.length);
+        elements.updateEdibleTrigger = initProductPicker(elements.edibleSelect, 'edible',
+            'Choose an edible', 'Search by name, brand or code', 'Edibles', () => !state._ediblesLoaded && !state.edibles.length);
         elements.strainSelect?.addEventListener('change', handleStrainChange);
         elements.edibleSelect?.addEventListener('change', handleEdibleChange);
         elements.mcgInput?.addEventListener('input', handleConverterMcg);
