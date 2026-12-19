@@ -7,7 +7,7 @@
 #
 # Builds assets first (build-min.sh, which rebuilds calculator.js from the
 # modules and minifies everything), stamps the version into every file that
-# carries one, stages production files into a clean directory, verifies that
+# carries one, selects approved production files, verifies that
 # every asset the plugin enqueues actually exists in the package, and zips.
 #
 # The zip is named ambrosia-dosage-calculator-v<version>.zip — the GitHub
@@ -19,7 +19,7 @@ set -euo pipefail
 
 PLUGIN_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_FILE="$PLUGIN_DIR/ambrosia-dosage-calculator.php"
-OUTPUT_DIR="${OUTPUT_DIR:-$PLUGIN_DIR/build}"
+OUTPUT_DIR="${OUTPUT_DIR:-$(mktemp -d)}"
 SLUG="ambrosia-dosage-calculator"
 
 CURRENT_VERSION=$(grep "define.*ADC_VERSION" "$PLUGIN_FILE" | sed "s/.*'\([0-9.]*\)'.*/\1/")
@@ -82,50 +82,14 @@ if [ "$HEADER_VER" != "$NEW_VERSION" ] || [ "$CONST_VER" != "$NEW_VERSION" ] || 
     exit 1
 fi
 
-# ---- Stage production files ----
-TEMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TEMP_DIR"' EXIT
-STAGING="$TEMP_DIR/$SLUG"
-mkdir -p "$STAGING"
-rsync -a "$PLUGIN_DIR/" "$STAGING/" \
-    --exclude ".git" \
-    --exclude ".github" \
-    --exclude ".claude" \
-    --exclude "/node_modules" \
-    --exclude "/vendor" \
-    --exclude "/tests" \
-    --exclude "/bin" \
-    --exclude "/docs" \
-    --exclude "/build" \
-    --exclude "build-min.sh" \
-    --exclude "build-zip.sh" \
-    --exclude "*.zip" \
-    --exclude "*.bak" \
-    --exclude "*~" \
-    --exclude ".DS_Store" \
-    --exclude "phpcs.xml" \
-    --exclude "phpcs.xml.dist" \
-    --exclude "phpstan.neon" \
-    --exclude "phpunit.xml.dist" \
-    --exclude ".phpunit.result.cache" \
-    --exclude ".phpunit.cache" \
-    --exclude "eslint.config.mjs" \
-    --exclude "vitest.config.mjs" \
-    --exclude "package.json" \
-    --exclude "package-lock.json" \
-    --exclude "composer.json" \
-    --exclude "composer.lock" \
-    --exclude "README-DEV.md" \
-    --exclude "README.md" \
-    --exclude "CHANGELOG.md" \
-    --exclude "REMEDIATION-PLAN.md" \
-    --exclude "public/js/build-js.sh" \
-    --exclude "public/js/modules/*.js"
-
-# Unlike the concatenated calculator modules, these scripts are enqueued
-# directly. WP_DEBUG requires each unsuffixed file at its original path.
-mkdir -p "$STAGING/public/js/modules"
-cp "$PLUGIN_DIR"/public/js/modules/adc-maker-qr{,-modal,-page}{,.min}.js "$STAGING/public/js/modules/"
+# The manifest controls inclusion. Independently require enqueued assets
+# so an accidental omission from the manifest also fails the build.
+require_asset() {
+    if ! grep -Fxq "$1" "$PLUGIN_DIR/bin/release-files.txt"; then
+        echo "ERROR: enqueued asset missing from manifest: $1" >&2
+        exit 1
+    fi
+}
 
 # PHP constructs these URLs with a runtime suffix, invisible to literal grep.
 # Require both variants separately, including conditional styles.
@@ -134,26 +98,20 @@ for asset in public/js/{calculator,adc-dialogs}.js \
              public/css/{calculator,calculator-themes,adc-fonts,adc-dialogs,adc-maker-qr}.css; do
     for suffix in '' .min; do
         path="${asset%.*}$suffix.${asset##*.}"
-        if [[ ! -s "$STAGING/$path" ]]; then
-            echo "ERROR: enqueued asset missing from package: $path" >&2
-            exit 1
-        fi
+        require_asset "$path"
     done
 done
 # Static URLs such as the QR vendor library have only one exact spelling.
 while IFS= read -r asset; do
-    if [[ ! -s "$STAGING/$asset" ]]; then
-        echo "ERROR: enqueued asset missing from package: $asset" >&2
-        exit 1
-    fi
-done < <(grep -rhoE "'public/[A-Za-z0-9/._-]+\.(js|css)'" "$PLUGIN_DIR"/*.php "$PLUGIN_DIR"/includes "$PLUGIN_DIR"/admin | tr -d "'" | sort -u)
+    require_asset "$asset"
+done < <(grep -rhoE "'(admin|public)/[A-Za-z0-9/._-]+\.(js|css)'" "$PLUGIN_DIR"/*.php "$PLUGIN_DIR"/includes "$PLUGIN_DIR"/admin | tr -d "'" | sort -u)
 
 # ---- Zip ----
+(cd "$PLUGIN_DIR" && python3 bin/components.py)
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 ZIP_NAME="$SLUG-v$NEW_VERSION.zip"
-rm -f "$OUTPUT_DIR/$ZIP_NAME"
-( cd "$(dirname "$STAGING")" && zip -rq "$OUTPUT_DIR/$ZIP_NAME" "$SLUG" )
+python3 "$PLUGIN_DIR/bin/release.py" "$OUTPUT_DIR/$ZIP_NAME"
 
 echo ""
 echo "Built: $OUTPUT_DIR/$ZIP_NAME ($(du -h "$OUTPUT_DIR/$ZIP_NAME" | cut -f1))"

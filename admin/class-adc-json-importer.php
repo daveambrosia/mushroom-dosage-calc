@@ -562,6 +562,12 @@ class ADC_JSON_Importer {
 		if ( array_key_exists( 'batch_number', $row ) || array_key_exists( 'batchNumber', $row ) ) {
 			$data['batch_number'] = sanitize_text_field( $row['batch_number'] ?? $row['batchNumber'] ?? '' );
 		}
+		if ( isset( $row['notes'] ) ) {
+			$data['notes'] = sanitize_textarea_field( $row['notes'] );
+		}
+		if ( isset( $row['sort_order'] ) ) {
+			$data['sort_order'] = intval( $row['sort_order'] );
+		}
 		if ( empty( $code ) || ! in_array( $mode, array( 'skip', 'update' ), true ) ) {
 			return $model::create( $data );
 		}

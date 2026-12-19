@@ -334,4 +334,32 @@ class Test_ADC_Request_Contracts extends WP_UnitTestCase {
 		$this->assertSame( $before, $wpdb->get_var( "SELECT COUNT(*) FROM $table" ) );
 		$this->assertSame( 200, $this->post( $route, $valid )->get_status() );
 	}
+
+	/** Cover every declared method, including both update verbs and Sheets. */
+	public function test_security_privileged_methods(): void {
+		$routes = rest_get_server()->get_routes();
+		$roles  = array( 0, self::factory()->user->create( array( 'role' => 'subscriber' ) ), self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		$before = ADC_Submissions::count_by_status();
+		foreach ( $roles as $index => $id ) {
+			wp_set_current_user( $id );
+			$count = 0;
+			foreach ( $routes as $route => $handlers ) {
+				if ( ! preg_match( '#^/adc/v1/(admin|sheets)/#', $route ) ) {
+					continue;
+				}
+				foreach ( $handlers as $handler ) {
+					foreach ( array_keys( $handler['methods'] ) as $method ) {
+						++$count;
+						$request = new WP_REST_Request( $method, str_replace( '(?P<id>\d+)', '9999999', $route ) );
+						$this->assertSame( 2 === $index, call_user_func( $handler['permission_callback'], $request ), $route );
+						if ( 2 !== $index ) {
+							$this->assertContains( rest_do_request( $request )->get_status(), array( 401, 403 ), $route );
+						}
+					}
+				}
+			}
+			$this->assertSame( 15, $count );
+		}
+		$this->assertSame( $before, ADC_Submissions::count_by_status() );
+	}
 }

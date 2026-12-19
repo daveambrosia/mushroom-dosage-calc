@@ -29,4 +29,19 @@ async function restrictTraffic(context, baseURL) {
         ? route.continue() : route.abort());
 }
 
-module.exports = { test, expect, restrictTraffic };
+// WordPress focuses the username on a timer. Wait for it before typing so
+// the mobile viewport cannot move the submit button during the login click.
+async function loginAdmin(page, origin, password) {
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(origin).hostname)) {
+        throw new Error('Disposable loopback sites only');
+    }
+    await page.goto(origin + '/wp-login.php');
+    const username = page.locator('#user_login');
+    await expect(username).toBeFocused();
+    await username.fill(process.env.ADC_TEST_ADMIN_USER || 'runner');
+    await page.locator('#user_pass').fill(password);
+    await page.locator('#user_pass').press('Enter');
+    await page.waitForURL(origin + '/wp-admin/**');
+}
+
+module.exports = { test, expect, restrictTraffic, loginAdmin };

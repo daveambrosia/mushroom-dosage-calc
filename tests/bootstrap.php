@@ -5,6 +5,12 @@
  * @package Ambrosia_Dosage_Calculator
  */
 
+// Web requests must never initialize a WordPress test database.
+if ( 'cli' !== PHP_SAPI ) {
+	http_response_code( 403 );
+	exit;
+}
+
 $_tests_dir = getenv( 'WP_TESTS_DIR' );
 
 if ( ! $_tests_dir ) {

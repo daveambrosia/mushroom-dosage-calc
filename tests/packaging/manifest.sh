@@ -4,6 +4,7 @@
 set -euo pipefail
 
 plugin=${1:?Pass the staged or extracted plugin directory}
+diff -u "$(dirname "$0")/../../bin/release-files.txt" <(cd "$plugin" && find . -type f -print | sed "s|^./||" | LC_ALL=C sort)
 modules="$plugin/public/js/modules"
 expected=(adc-maker-qr{,-modal,-page}{,.min}.js)
 missing=0

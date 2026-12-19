@@ -16,6 +16,46 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class ADC_REST_API {
 
+	/**
+	 * Withhold likely legacy moderation copies without modifying stored rows.
+	 *
+	 * @param string|null $notes Catalog notes.
+	 */
+	public static function editorial_notes( $notes ): string {
+		return str_starts_with( (string) $notes, 'User submitted by ' ) ? '' : (string) $notes;
+	}
+
+	/**
+	 * Guard text fields only. Both formatters already cast numbers to integers.
+	 *
+	 * @param array $row Formatted catalog row.
+	 */
+	public static function spreadsheet_row( array $row ): array {
+		foreach ( $row as $key => $value ) {
+			if ( is_string( $value ) && preg_match( '/^(?:[\t\r\n]|[\p{Z}\p{C}]*[=+@\-＝＋－＠])/u', $value ) ) {
+				$row[ $key ] = "'" . $value;
+			}
+		}
+		return $row;
+	}
+
+	/**
+	 * Serve already encoded downloads without a second JSON encoding.
+	 *
+	 * @param bool             $served Already served.
+	 * @param WP_REST_Response $response Outgoing response.
+	 * @param WP_REST_Request  $request Current route.
+	 */
+	public static function serve_export( $served, $response, $request ) {
+		if ( ! $served && 'GET' === $request->get_method() &&
+			in_array( $request->get_route(), array( '/adc/v1/admin/strains/export', '/adc/v1/admin/edibles/export' ), true ) &&
+			isset( $response->get_headers()['Content-Disposition'] ) && is_string( $response->get_data() ) ) {
+			echo $response->get_data(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Encoded attachment.
+			return true;
+		}
+		return $served;
+	}
+
 	/** Cache expiry for reference data */
 	const REF_CACHE_EXPIRY = 3600; // 1 hour
 
@@ -755,11 +795,36 @@ class ADC_REST_API {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function submit_custom( $request ) {
+		global $wpdb;
+		if ( strlen( $request->get_body() ) > 65536 ) {
+			return new WP_Error( 'payload_too_large', 'Submission exceeds maximum size', array( 'status' => 413 ) );
+		}
+		$previous = $wpdb->suppress_errors();
+		try {
+			return self::handle_submission( $request );
+		} finally {
+			$wpdb->suppress_errors( $previous );
+		}
+	}
+
+	/**
+	 * Validate and queue a bounded request.
+	 *
+	 * @param WP_REST_Request $request Incoming submission.
+	 * @return WP_Error|WP_REST_Response
+	 */
+	private static function handle_submission( $request ) {
 		if ( ! ADC_DB::get_setting( 'allow_submit', true ) ) {
 			return new WP_Error( 'submissions_disabled', 'Submissions are disabled.', array( 'status' => 403 ) );
 		}
 
 		$body = $request->get_json_params();
+
+		foreach ( array( 'name', 'email', 'notes', 'lab' ) as $field ) {
+			if ( isset( $body[ $field ] ) && ! is_string( $body[ $field ] ) ) {
+				return new WP_Error( 'invalid_data', 'Invalid submission field', array( 'status' => 400 ) );
+			}
+		}
 
 		// Honeypot: bots fill the website field; humans leave it empty (BUG-004).
 		if ( ! empty( $body['website'] ) ) {
@@ -805,6 +870,9 @@ class ADC_REST_API {
 			)
 		);
 
+		if ( null === $recent ) {
+			return ADC_Submissions::storage_failure();
+		}
 		if ( $recent >= 5 ) {
 			return new WP_Error( 'rate_limited', 'Too many submissions. Please try again later.', array( 'status' => 429 ) );
 		}
@@ -1099,7 +1167,7 @@ class ADC_REST_API {
 					'norbaeocystin' => intval( $strain['norbaeocystin'] ),
 					'aeruginascin'  => intval( $strain['aeruginascin'] ),
 					'is_active'     => intval( $strain['is_active'] ),
-					'notes'         => $strain['notes'],
+					'notes'         => ADC_REST_API::editorial_notes( $strain['notes'] ),
 					'sort_order'    => intval( $strain['sort_order'] ),
 				);
 			},
@@ -1146,7 +1214,7 @@ class ADC_REST_API {
 					'norbaeocystin'      => intval( $edible['norbaeocystin'] ),
 					'aeruginascin'       => intval( $edible['aeruginascin'] ),
 					'is_active'          => intval( $edible['is_active'] ),
-					'notes'              => $edible['notes'],
+					'notes'              => ADC_REST_API::editorial_notes( $edible['notes'] ),
 					'sort_order'         => intval( $edible['sort_order'] ),
 				);
 			},
@@ -1194,7 +1262,7 @@ class ADC_REST_API {
 				intval( $strain['norbaeocystin'] ),
 				intval( $strain['aeruginascin'] ),
 				intval( $strain['is_active'] ),
-				$strain['notes'],
+				self::editorial_notes( $strain['notes'] ),
 				intval( $strain['sort_order'] ),
 			);
 		}
@@ -1250,7 +1318,7 @@ class ADC_REST_API {
 				intval( $edible['norbaeocystin'] ) * $pieces,
 				intval( $edible['aeruginascin'] ) * $pieces,
 				intval( $edible['is_active'] ),
-				$edible['notes'],
+				self::editorial_notes( $edible['notes'] ),
 				intval( $edible['sort_order'] ),
 			);
 		}
@@ -1276,9 +1344,9 @@ class ADC_REST_API {
 
 		// BOM for Excel UTF-8 compatibility
 		fwrite( $output, "\xEF\xBB\xBF" );
-		fputcsv( $output, $headers, ',', '"', '\\' );
+		fputcsv( $output, $headers, ',', '"', '' );
 		foreach ( $rows as $row ) {
-			fputcsv( $output, $row, ',', '"', '\\' );
+			fputcsv( $output, self::spreadsheet_row( $row ), ',', '"', '' );
 		}
 
 		rewind( $output );

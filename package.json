@@ -1,6 +1,6 @@
 {
   "name": "ambrosia-dosage-calculator",
-  "version": "2.26.4",
+  "version": "2.26.5",
   "private": true,
   "description": "Ambrosia Dosage Calculator WordPress plugin — JS tooling.",
   "scripts": {
@@ -18,6 +18,6 @@
     "eslint": "^9.0.0",
     "jsdom": "^24.0.0",
     "terser": "^5.31.0",
-    "vitest": "^1.6.0"
+    "vitest": "^5.1.2"
   }
 }

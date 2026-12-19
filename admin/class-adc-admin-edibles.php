@@ -56,8 +56,8 @@ class ADC_Admin_Edibles {
 				Edibles
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-add-edible' ) ); ?>" class="page-title-action">Add New</a>
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-import' ) ); ?>" class="page-title-action">Import CSV</a>
-				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export CSV</a>
-				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Export JSON</a>
+				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Spreadsheet CSV</a>
+				<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="page-title-action">Backup JSON</a>
 			</h1>
 			<?php ADC_Admin_Code_Usage::render_controls( 'dosage-calculator-edibles' ); ?>
 			<table class="wp-list-table widefat fixed striped">

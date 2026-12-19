@@ -2,8 +2,9 @@
 /**
  * Plugin Name: Ambrosia Dosage Calculator
  * Plugin URI: https://ambrosia.church/calculator
+ * Update URI: https://github.com/daveambrosia/mushroom-dosage-calc
  * Description: Psilocybin dosage calculator with strain & edible management, QR codes, and customizable templates.
- * Version: 2.26.4
+ * Version: 2.26.5
  * Author: Church of Ambrosia
  * Author URI: https://ambrosia.church
  * License: GPL v2 or later
@@ -19,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'ADC_VERSION', '2.26.4' );
+define( 'ADC_VERSION', '2.26.5' );
 define( 'ADC_DB_VERSION', '2.1.0' );
 define( 'ADC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ADC_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -112,6 +113,7 @@ class Ambrosia_Dosage_Calculator {
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-qr-handler.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-maker-qr-shortcode.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-http-cache.php';
+		require_once ADC_PLUGIN_DIR . 'includes/class-adc-remote.php';
 		require_once ADC_PLUGIN_DIR . 'includes/class-adc-github-updater.php';
 
 		// Frontend needs CSS generation only — loads on all requests
@@ -159,6 +161,7 @@ class Ambrosia_Dosage_Calculator {
 
 		add_action( 'init', array( $this, 'init' ) );
 		add_action( 'rest_api_init', array( $this, 'register_rest_routes' ) );
+		add_filter( 'rest_pre_serve_request', array( 'ADC_REST_API', 'serve_export' ), 10, 3 );
 		add_action( 'rest_api_init', array( 'ADC_HTTP_Cache', 'init' ), 5 );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_public_assets' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_assets' ) );
@@ -697,7 +700,7 @@ window.addEventListener('resize', function() {
 		// QR Code library for generator
 		wp_enqueue_script(
 			'qrcode-js',
-			ADC_PLUGIN_URL . 'admin/js/vendor/qrcode.min.js',
+			ADC_PLUGIN_URL . 'public/js/vendor/qrcode.min.js',
 			array(),
 			'1.5.1',
 			true

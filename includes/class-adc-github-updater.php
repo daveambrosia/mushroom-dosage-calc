@@ -69,8 +69,10 @@ class ADC_GitHub_Updater {
 	 *
 	 * @param string $plugin_basename Plugin basename (e.g. ambrosia-dosage-calculator/ambrosia-dosage-calculator.php).
 	 * @param string $current_version Currently installed version string.
+	 * @param array  $keys Trusted verification keys.
 	 */
-	public function __construct( string $plugin_basename, string $current_version ) {
+	public function __construct( string $plugin_basename, string $current_version, array $keys = self::TRUSTED_KEYS ) {
+		$this->keys            = $keys;
 		$this->plugin_basename = $plugin_basename;
 		$this->current_version = $current_version;
 	}
@@ -81,130 +83,179 @@ class ADC_GitHub_Updater {
 	public function init(): void {
 		add_filter( 'pre_set_site_transient_update_plugins', array( $this, 'check_for_update' ) );
 		add_filter( 'plugins_api', array( $this, 'plugin_info' ), 10, 3 );
-		add_filter( 'upgrader_post_install', array( $this, 'post_install' ), 10, 3 );
+		add_filter( 'upgrader_pre_download', array( $this, 'download' ), PHP_INT_MAX, 4 );
+	}
+
+	/** Only independently authenticated public keys belong here. */
+	private const TRUSTED_KEYS = array();
+	private const REPOSITORY   = 'daveambrosia/mushroom-dosage-calc';
+
+	/**
+	 * Base64 Ed25519 verification keys.
+	 *
+	 * @var string[]
+	 */
+	private array $keys;
+
+	/**
+	 * Check canonical asset identities before using either cached or fresh data.
+	 *
+	 * @param mixed $release GitHub API response.
+	 */
+	private function valid_release( $release ): bool {
+		if ( ! is_array( $release ) || ! is_string( $release['tag_name'] ?? null ) ||
+			! preg_match( '/^v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}$/D', $release['tag_name'] ) ||
+			false !== ( $release['draft'] ?? null ) || false !== ( $release['prerelease'] ?? null ) ||
+			! is_array( $release['assets'] ?? null ) || ( isset( $release['body'] ) && ! is_string( $release['body'] ) ) ) {
+			return false;
+		}
+		$url = self::package_url( $release['tag_name'] );
+		foreach ( array( $url, $url . '.sig' ) as $expected ) {
+			$found = false;
+			foreach ( $release['assets'] as $asset ) {
+				if ( ( $asset['name'] ?? null ) === basename( $expected ) ) {
+					if ( $found || ( $asset['browser_download_url'] ?? null ) !== $expected ) {
+						return false;
+					}
+					$found = true;
+				}
+			}
+			if ( ! $found ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
-	 * Fetch the latest release data from GitHub.
+	 * Construct the only accepted package location.
 	 *
-	 * Results are cached in a transient to avoid hitting the API on
-	 * every page load. Returns null on error.
-	 *
-	 * @return array<string,mixed>|null Decoded release object or null.
+	 * @param string $tag Validated tag.
 	 */
-	private function get_latest_release(): ?array {
-		$cached = get_transient( $this->transient_key );
-		if ( false !== $cached ) {
-			return $cached;
+	private static function package_url( string $tag ): string {
+		return 'https://github.com/' . self::REPOSITORY . "/releases/download/$tag/ambrosia-dosage-calculator-$tag.zip";
+	}
+
+	/**
+	 * Never rely on cached metadata for installation.
+	 *
+	 * @param bool $fresh Require a fresh latest-release response.
+	 * @return array|null
+	 */
+	private function get_latest_release( bool $fresh = false ): ?array {
+		if ( ! $this->keys || ! function_exists( 'sodium_crypto_sign_verify_detached' ) || ! class_exists( 'ZipArchive' ) ) {
+			return null;
 		}
-
-		$api_url = sprintf(
-			'https://api.github.com/repos/%s/%s/releases/latest',
-			$this->github_user,
-			$this->github_repo
-		);
-
-		$response = wp_remote_get(
-			$api_url,
-			array(
-				'timeout' => 10,
-				'headers' => array(
-					'Accept'     => 'application/vnd.github+json',
-					'User-Agent' => 'WordPress/' . get_bloginfo( 'version' ) . '; ' . home_url(),
+		if ( ! $fresh ) {
+			$cache = get_transient( $this->transient_key );
+			if ( is_array( $cache ) && is_int( $cache['time'] ?? null ) && $cache['time'] <= time() &&
+				$cache['time'] > time() - $this->cache_ttl && $this->valid_release( $cache['release'] ?? null ) ) {
+				return $cache['release'];
+			}
+		}
+		$body = ADC_Remote::read( 'https://api.github.com/repos/' . self::REPOSITORY . '/releases/latest', ADC_Remote::RELEASE );
+		if ( is_wp_error( $body ) ) {
+			return null;
+		}
+		$data = json_decode( $body, true, 32 );
+		if ( ! $this->valid_release( $data ) ) {
+			return null;
+		}
+		if ( ! $fresh ) {
+			set_transient(
+				$this->transient_key,
+				array(
+					'time'    => time(),
+					'release' => $data,
 				),
-			)
-		);
-
-		if ( is_wp_error( $response ) ) {
-			return null;
+				$this->cache_ttl
+			);
 		}
-
-		$code = wp_remote_retrieve_response_code( $response );
-		if ( 200 !== (int) $code ) {
-			return null;
-		}
-
-		$body = wp_remote_retrieve_body( $response );
-		$data = json_decode( $body, true );
-
-		if ( ! is_array( $data ) || empty( $data['tag_name'] ) ) {
-			return null;
-		}
-
-		set_transient( $this->transient_key, $data, $this->cache_ttl );
-
 		return $data;
 	}
 
 	/**
-	 * Extract a clean version string from a GitHub tag name.
+	 * Verify the signed release identity before handing any path to WordPress.
 	 *
-	 * Strips a leading "v" so "v2.25.0" becomes "2.25.0".
-	 *
-	 * @param string $tag Raw tag name from GitHub.
-	 * @return string Clean version number.
+	 * @param mixed  $reply Previous result.
+	 * @param string $package Requested package.
+	 * @param mixed  $upgrader WordPress upgrader.
+	 * @param array  $extra Upgrade context.
+	 * @return mixed
 	 */
-	private function parse_version( string $tag ): string {
-		return ltrim( $tag, 'v' );
+	public function download( $reply, $package, $upgrader, $extra ) {
+		if ( ( $extra['plugin'] ?? '' ) !== $this->plugin_basename ) {
+			return $reply;
+		}
+		$error   = new WP_Error( 'adc_unverified', 'Calculator update could not be verified. Check the release and trusted keys.' );
+		$release = $this->get_latest_release( true );
+		if ( ! $release || self::package_url( $release['tag_name'] ) !== $package ) {
+			return $error;
+		}
+		$version = substr( $release['tag_name'], 1 );
+		if ( ! version_compare( $version, $this->current_version, '>' ) ) {
+			return $error;
+		}
+		$signature = ADC_Remote::read( $package . '.sig', 64 );
+		if ( ! is_string( $signature ) || 64 !== strlen( $signature ) ) {
+			return $error;
+		}
+		$bytes = ADC_Remote::read( $package, ADC_Remote::PACKAGE );
+		if ( ! is_string( $bytes ) ) {
+			return $error;
+		}
+		$digest  = hash( 'sha256', $bytes );
+		$message = implode( "\n", array( self::REPOSITORY, $release['tag_name'], basename( $package ), $digest, '' ) );
+		foreach ( $this->keys as $encoded ) {
+			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Decode the pinned raw public key.
+			$key = base64_decode( $encoded, true );
+			if ( is_string( $key ) && 32 === strlen( $key ) && sodium_crypto_sign_verify_detached( $signature, $message, $key ) ) {
+				$file = wp_tempnam( basename( $package ) );
+				if ( ! $file ) {
+					return $error;
+				}
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Local wp_tempnam file, even with remote WP_Filesystem.
+				if ( strlen( $bytes ) === file_put_contents( $file, $bytes ) && hash_file( 'sha256', $file ) === $digest && $this->valid_archive( $file, $version ) ) {
+					return $file;
+				}
+				wp_delete_file( $file );
+				return $error;
+			}
+		}
+		return $error;
 	}
 
 	/**
-	 * Find the download URL for the plugin zip in a release.
+	 * Independently check the archive root, paths, file types and plugin version.
 	 *
-	 * Looks for an asset named ambrosia-dosage-calculator-v{version}.zip.
-	 * Returns an empty string (= skip the update offer) when the release has
-	 * no matching built asset or the asset URL points at a non-GitHub host.
-	 *
-	 * @param array<string,mixed> $release Decoded GitHub release object.
-	 * @param string              $version Clean version string.
-	 * @return string Download URL, or '' to skip this release.
+	 * @param string $file Temporary archive path.
+	 * @param string $version Signed version.
 	 */
-	private function get_zip_url( array $release, string $version ): string {
-		$expected_asset = 'ambrosia-dosage-calculator-v' . $version . '.zip';
-
-		if ( ! empty( $release['assets'] ) && is_array( $release['assets'] ) ) {
-			foreach ( $release['assets'] as $asset ) {
-				if (
-					isset( $asset['name'], $asset['browser_download_url'] ) &&
-					$asset['name'] === $expected_asset
-				) {
-					$url    = (string) $asset['browser_download_url'];
-					$scheme = wp_parse_url( $url, PHP_URL_SCHEME );
-					$host   = wp_parse_url( $url, PHP_URL_HOST );
-					$path   = (string) wp_parse_url( $url, PHP_URL_PATH );
-					// The release JSON is cached in a plain transient, which
-					// anything able to write an option could tamper with to
-					// point `package` at an attacker host — WordPress would
-					// then install and activate arbitrary PHP. Require HTTPS
-					// (no MITM downgrade), a GitHub download host, AND that the
-					// path belongs to this exact repo's release downloads, so
-					// a same-host asset from an attacker's own repo is refused.
-					$allowed_hosts = array(
-						'github.com',
-						'objects.githubusercontent.com',
-						'release-assets.githubusercontent.com',
-						'codeload.github.com',
-					);
-					$repo_prefix   = '/' . $this->github_user . '/' . $this->github_repo . '/releases/';
-					$path_ok       = ( 'github.com' !== $host ) || ( 0 === strpos( $path, $repo_prefix ) );
-					if ( 'https' === $scheme && in_array( $host, $allowed_hosts, true ) && $path_ok ) {
-						return $url;
-					}
-					// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- security-relevant refusal worth a trace.
-					error_log( '[ADC Updater] Refusing update package from unexpected URL: ' . $url );
-					return '';
-				}
-			}
+	private function valid_archive( string $file, string $version ): bool {
+		$zip = new ZipArchive();
+		if ( true !== $zip->open( $file, ZipArchive::CHECKCONS ) ) {
+			return false;
 		}
-
-		// No named asset: skip the release. Never fall back to GitHub's
-		// source zipball — it bypasses build-zip.sh entirely, so it ships
-		// dev files and whatever unbuilt assets are in the repo, and a tag
-		// pushed without its built zip would silently auto-update every
-		// member site to that state.
-		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- release-engineering mistake worth a trace.
-		error_log( '[ADC Updater] Release v' . $version . ' has no ' . $expected_asset . ' asset; skipping update offer.' );
-		return '';
+		try {
+			$seen    = array();
+			$size    = 0;
+			$entries = count( $zip );
+			for ( $i = 0; $i < $entries; ++$i ) {
+				$entry = $zip->statIndex( $i );
+				$name  = $entry['name'] ?? '';
+				$size += $entry['size'] ?? 0;
+				if ( $size > 32 * MB_IN_BYTES || isset( $seen[ $name ] ) ||
+					! preg_match( '#^ambrosia-dosage-calculator/(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$#D', $name ) ||
+					! $zip->getExternalAttributesIndex( $i, $system, $attributes ) || 0100000 !== ( ( $attributes >> 16 ) & 0170000 ) ) {
+					return false;
+				}
+				$seen[ $name ] = true;
+			}
+			$main = $zip->getFromName( $this->plugin_basename, 8192 );
+			return is_string( $main ) && preg_match( '/^[ \t*]*Version:\s*([^\s]+)/mi', $main, $matches ) && $version === $matches[1];
+		} finally {
+			$zip->close();
+		}
 	}
 
 	/**
@@ -226,15 +277,16 @@ class ADC_GitHub_Updater {
 			return $transient;
 		}
 
+		unset( $transient->response[ $this->plugin_basename ] );
 		$release = $this->get_latest_release();
 		if ( null === $release ) {
 			return $transient;
 		}
 
-		$remote_version = $this->parse_version( $release['tag_name'] );
+		$remote_version = substr( $release['tag_name'], 1 );
 
 		if ( version_compare( $remote_version, $this->current_version, '>' ) ) {
-			$zip_url = $this->get_zip_url( $release, $remote_version );
+			$zip_url = self::package_url( $release['tag_name'] );
 
 			if ( ! empty( $zip_url ) ) {
 				$update_obj                = new \stdClass();
@@ -299,12 +351,12 @@ class ADC_GitHub_Updater {
 		}
 
 		$release = $this->get_latest_release();
-		if ( null === $release ) {
+		if ( null === $release || version_compare( substr( $release['tag_name'], 1 ), $this->current_version, '<' ) ) {
 			return $result;
 		}
 
-		$remote_version = $this->parse_version( $release['tag_name'] );
-		$zip_url        = $this->get_zip_url( $release, $remote_version );
+		$remote_version = substr( $release['tag_name'], 1 );
+		$zip_url        = self::package_url( $release['tag_name'] );
 		$changelog      = isset( $release['body'] ) ? wp_kses_post( $release['body'] ) : '';
 
 		$info                = new \stdClass();
@@ -323,70 +375,6 @@ class ADC_GitHub_Updater {
 		);
 
 		return $info;
-	}
-
-	/**
-	 * Hook: upgrader_post_install
-	 *
-	 * After WordPress installs the update zip, ensures the plugin folder
-	 * is named correctly (ambrosia-dosage-calculator). GitHub zipball
-	 * archives unpack into a randomly-named subdirectory; built release
-	 * zips should already have the correct structure.
-	 *
-	 * @param bool                $response   Install result (passed through).
-	 * @param array<string,mixed> $hook_extra  Extra hook data from the upgrader.
-	 * @param array<string,mixed> $result      Result data from WP_Upgrader.
-	 * @return bool|\WP_Error
-	 */
-	public function post_install( $response, array $hook_extra, array $result ) {
-		global $wp_filesystem;
-
-		// Only act when this is our plugin being updated.
-		if (
-			! isset( $hook_extra['plugin'] ) ||
-			$hook_extra['plugin'] !== $this->plugin_basename
-		) {
-			return $response;
-		}
-
-		$plugin_dir    = WP_PLUGIN_DIR . '/' . dirname( $this->plugin_basename );
-		$installed_dir = $result['destination'] ?? '';
-
-		// If WP already put files in the right place, nothing to do.
-		if ( trailingslashit( $installed_dir ) === trailingslashit( $plugin_dir ) ) {
-			return $response;
-		}
-
-		// Move from wherever WP extracted to the correct directory name.
-		// Rename the live directory aside first and restore it if the move
-		// fails — deleting before moving meant a failed move (permissions,
-		// disk full, partial extract) left the site with no plugin at all.
-		if ( $wp_filesystem instanceof \WP_Filesystem_Base ) {
-			$backup_dir = $plugin_dir . '.adc-backup';
-			if ( $wp_filesystem->exists( $backup_dir ) ) {
-				$wp_filesystem->delete( $backup_dir, true );
-			}
-			$had_existing = $wp_filesystem->exists( $plugin_dir );
-			if ( $had_existing ) {
-				$wp_filesystem->move( $plugin_dir, $backup_dir, true );
-			}
-
-			if ( $wp_filesystem->move( $installed_dir, $plugin_dir, true ) ) {
-				if ( $had_existing ) {
-					$wp_filesystem->delete( $backup_dir, true );
-				}
-			} elseif ( $had_existing ) {
-				// Restore the previous version so the site keeps a working plugin.
-				$wp_filesystem->move( $backup_dir, $plugin_dir, true );
-				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- failed update restore worth a trace.
-				error_log( '[ADC Updater] Update move failed; previous version restored.' );
-			}
-		}
-
-		// Re-activate the plugin after move.
-		activate_plugin( $this->plugin_basename );
-
-		return $response;
 	}
 
 	/**

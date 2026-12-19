@@ -1,0 +1,37 @@
+{
+  "assets": {
+    "public/js/vendor/qrcode.min.js": {
+      "package": "qrcode",
+      "version": "1.5.1",
+      "license": "MIT",
+      "archive": "https://registry.npmjs.org/qrcode/-/qrcode-1.5.1.tgz",
+      "member": "package/build/qrcode.js",
+      "sha256": "ba588dfaf738bf8980e5da3b680ab1ce3f205af7577454c16f9c0506fe744df4",
+      "embedded": {
+        "encode-utf8": "^1.0.3",
+        "dijkstrajs": "^1.0.1"
+      }
+    },
+    "admin/js/vendor/pickr.min.js": {
+      "package": "@simonwep/pickr",
+      "version": "1.9.1",
+      "license": "MIT",
+      "archive": "https://registry.npmjs.org/@simonwep/pickr/-/pickr-1.9.1.tgz",
+      "member": "package/dist/pickr.min.js",
+      "sha256": "f42fb8ba223e1283a68b17b9b510fc8738977ed680e6506155e1796e3bedaa46",
+      "embedded": {
+        "nanopop": "2.4.2"
+      }
+    },
+    "admin/css/vendor/pickr-nano.min.css": {
+      "package": "@simonwep/pickr",
+      "version": "1.9.1",
+      "license": "MIT",
+      "archive": "https://registry.npmjs.org/@simonwep/pickr/-/pickr-1.9.1.tgz",
+      "member": "package/dist/themes/nano.min.css",
+      "sha256": "cb9f82b125cc07d58bc12aac6e936f8582751c56fed3353b1d1310cf76a67a4b",
+      "embedded": {}
+    }
+  },
+  "notice": "280c6e736f27c33e4987d714a79661a3bea537367b772ce8f68f089413241298"
+}

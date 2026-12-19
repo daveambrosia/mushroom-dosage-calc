@@ -1,4 +1,4 @@
-const { test, expect, restrictTraffic } = require('./fixture.cjs');
+const { test, expect, restrictTraffic, loginAdmin } = require('./fixture.cjs');
 
 // Keep the temporary administrator login out of failure traces.
 test.use({ trace: 'off' });
@@ -35,11 +35,7 @@ test('IMP-008 admins see one open per product visit and can sort either catalog'
     try {
         await restrictTraffic(context, baseURL);
         const admin = await context.newPage();
-        await admin.goto(origin + '/wp-login.php');
-        await admin.locator('#user_login').fill(process.env.ADC_TEST_ADMIN_USER || 'runner');
-        await admin.locator('#user_pass').fill(password);
-        await admin.locator('#wp-submit').click();
-        await admin.waitForURL(origin + '/wp-admin/**');
+        await loginAdmin(admin, origin, password);
         for (const kind of ['strain', 'edible']) {
             const code = 'QA-' + kind.toUpperCase();
             await admin.goto(origin + '/wp-admin/admin.php?page=dosage-calculator-' + kind + 's');

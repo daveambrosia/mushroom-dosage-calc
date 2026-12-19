@@ -168,6 +168,7 @@ class Test_ADC_Sheet_Replace extends WP_UnitTestCase {
 			$cases[ "$type invalid update" ] = array( $type, "New,5000,10\nKeep,$invalid,10", 200 );
 			$cases[ "$type blank name" ]     = array( $type, "Keep,5000,10\n,2000,10", 200 );
 		}
+		$cases['exchange incomplete'] = array( 'strain', 'Keep,5000', 200 );
 		$cases['conflicting counts']  = array( 'edible', 'Keep,10000,10,2', 200, 'name,psilocybin,pieces,pieces_per_package' );
 		$cases['duplicate potency']   = array( 'strain', 'Keep,1000,7000', 200, 'name,psilocybin,psilocybin' );
 		$cases['missing pieces']      = array( 'edible', 'Keep,10000', 200, 'name,psilocybin' );
@@ -459,5 +460,76 @@ class Test_ADC_Sheet_Replace extends WP_UnitTestCase {
 		$again = $this->snapshot( $type );
 		$this->assertCount( 3, $again['rows'] );
 		$this->assertSame( $after['rest'], $again['rest'] );
+	}
+	/** An apparently valid final row can be clipped by the transport. */
+	public function test_exchange_truncated_response(): void {
+		add_filter(
+			'pre_http_request',
+			static fn() => array(
+				'response' => array( 'code' => 200 ),
+				'headers'  => array( 'content-length' => '5000' ),
+				'body'     => "name,psilocybin\nKeep,5000",
+			)
+		);
+		$this->assertWPError( ADC_Google_Sheets::fetch( 'synthetic-sheet-00000001' ) );
+	}
+
+	/** Follow an approved hop and distinguish an exact response from a clipped one. */
+	public function test_security_remote_bounds(): void {
+		$body   = "name,psilocybin,notes\nKeep,1000,";
+		$body   = str_pad( $body, ADC_Remote::SHEET, 'x' );
+		$target = 'https://doc-example-sheets.googleusercontent.com/export';
+		$calls  = 0;
+		add_filter(
+			'pre_http_request',
+			function ( $result, $args, $url ) use ( &$body, &$target, &$calls ) {
+				++$calls;
+				$this->assertTrue( $args['reject_unsafe_urls'] );
+				$this->assertSame( 0, $args['redirection'] );
+				$this->assertSame( ADC_Remote::SHEET + 1, $args['limit_response_size'] );
+				if ( $url !== $target ) {
+					return array(
+						'response' => array( 'code' => 302 ),
+						'headers'  => array( 'location' => $target ),
+					);
+				}
+				return array(
+					'response' => array( 'code' => 200 ),
+					'body'     => $body,
+				);
+			},
+			10,
+			3
+		);
+		$this->assertIsArray( ADC_Google_Sheets::fetch( 'synthetic-sheet-00000001' ) );
+		$body .= 'x';
+		$this->assertWPError( ADC_Google_Sheets::fetch( 'synthetic-sheet-00000001' ) );
+		$target = 'https://other.example.org/export';
+		$this->assertWPError( ADC_Google_Sheets::fetch( 'synthetic-sheet-00000001' ) );
+		$this->assertSame( 5, $calls );
+		$this->assertWPError( ADC_Google_Sheets::parse_csv( "name,notes\nKeep,\"unfinished" ) );
+	}
+
+	/** A scheduled fetch failure must leave replacement data and configuration intact. */
+	public function test_security_scheduled_timeout(): void {
+		$id       = $this->seed( 'strain', 'Keep' );
+		$before   = ADC_Strains::get( $id );
+		$settings = array(
+			'strains_url'  => 'synthetic-sheet-00000001',
+			'import_mode'  => 'replace',
+			'notify_admin' => false,
+		);
+		update_option( ADC_Sheets_Importer::OPT_SETTINGS, $settings );
+		add_filter( 'pre_http_request', static fn() => new WP_Error( 'timeout', 'PrivateFixture' ) );
+		try {
+			$log = ADC_Sheets_Importer::run_scheduled_sync();
+			$this->assertFalse( $log['results']['strains']['success'] );
+			$this->assertStringNotContainsString( 'PrivateFixture', wp_json_encode( $log ) );
+			$this->assertSame( $before, ADC_Strains::get( $id ) );
+			$this->assertSame( $settings, get_option( ADC_Sheets_Importer::OPT_SETTINGS ) );
+		} finally {
+			delete_option( ADC_Sheets_Importer::OPT_SETTINGS );
+			delete_option( ADC_Sheets_Importer::OPT_LAST_LOG );
+		}
 	}
 }

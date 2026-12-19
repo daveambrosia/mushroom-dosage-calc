@@ -236,4 +236,20 @@ class Test_ADC_Import_Duplicates extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'OLD27', $result['edible_errors'][0] );
 		$this->assertSame( $before, $this->saved( 'edible' ) );
 	}
+
+	/** The old JSON tests checked batch and potency only. */
+	public function test_exchange_backup_fields(): void {
+		$row = array(
+			'short_code' => 'REST42',
+			'category'   => 'community',
+			'name'       => 'BUG027 import',
+			'psilocybin' => 70,
+			'notes'      => "α, \"quote\"\nline",
+			'sort_order' => 42,
+		);
+		$this->upload( 'json', 'strain', 'skip', wp_json_encode( array( $row ) ) );
+		$saved = ADC_Strains::get_by_code( 'REST42' );
+		$this->assertSame( $row['notes'], $saved['notes'] );
+		$this->assertSame( 42, (int) $saved['sort_order'] );
+	}
 }

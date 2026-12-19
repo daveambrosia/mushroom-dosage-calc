@@ -101,31 +101,9 @@ class ADC_Google_Sheets {
 
 		$export_url = self::build_export_url( $parsed['spreadsheet_id'], $parsed['gid'] );
 
-		$response = wp_remote_get(
-			$export_url,
-			array(
-				'timeout'     => 30,
-				'user-agent'  => 'WordPress/' . get_bloginfo( 'version' ) . '; ' . esc_url_raw( home_url() ),
-				'sslverify'   => true,
-				'redirection' => 5,
-			)
-		);
-
-		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'fetch_failed', 'Failed to fetch Google Sheet: ' . $response->get_error_message() );
-		}
-
-		$code = wp_remote_retrieve_response_code( $response );
-		if ( 200 !== $code ) {
-			if ( 404 === $code ) {
-				return new WP_Error( 'not_found', 'Google Sheet not found. Check the URL and make sure the sheet is shared publicly.' );
-			}
-			return new WP_Error( 'http_error', sprintf( 'Google Sheets returned HTTP %d. Make sure the sheet is shared as "Anyone with the link can view".', $code ) );
-		}
-
-		$body = wp_remote_retrieve_body( $response );
-		if ( empty( $body ) ) {
-			return new WP_Error( 'empty_response', 'Google Sheet returned empty data.' );
+		$body = ADC_Remote::read( $export_url, ADC_Remote::SHEET );
+		if ( is_wp_error( $body ) ) {
+			return $body;
 		}
 
 		// Check if we got HTML instead of CSV (common for private sheets)
@@ -143,7 +121,13 @@ class ADC_Google_Sheets {
 	 * @return array|WP_Error Array of rows (each keyed by header), or WP_Error.
 	 */
 	public static function parse_csv( $csv_string ) {
-		$rows = array();
+		$rows       = array();
+		$csv_string = preg_replace( '/^\xEF\xBB\xBF/', '', $csv_string );
+		// fgetcsv alone accepts incomplete quoted fields at EOF.
+		if ( ! preg_match( '//u', $csv_string ) || str_contains( $csv_string, "\0" ) ||
+			! preg_match( '/\A(?:(?:"(?:[^"]++|"")*+"|[^",\r\n]*+)(?:,|\r?\n|\z))++\z/', $csv_string ) ) {
+			return new WP_Error( 'invalid_csv', 'Invalid or incomplete CSV.' );
+		}
 
 		// Use a memory stream + fgetcsv for proper RFC 4180 CSV parsing
 		// (handles commas, quotes, and newlines inside quoted fields)
@@ -152,7 +136,7 @@ class ADC_Google_Sheets {
 		rewind( $stream );
 
 		// Parse header row
-		$headers = fgetcsv( $stream, null, ',', '"', '\\' );
+		$headers = fgetcsv( $stream, null, ',', '"', '' );
 		if ( false === $headers || count( $headers ) < 1 ) {
 			fclose( $stream );
 			return new WP_Error( 'too_few_rows', 'Sheet must have at least a header row and one data row.' );
@@ -162,12 +146,16 @@ class ADC_Google_Sheets {
 
 		// Parse data rows
 		// phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- standard fgetcsv() loop idiom.
-		while ( ( $values = fgetcsv( $stream, null, ',', '"', '\\' ) ) !== false ) {
+		while ( ( $values = fgetcsv( $stream, null, ',', '"', '' ) ) !== false ) {
 			// Skip empty lines
 			if ( count( $values ) === 1 && trim( $values[0] ) === '' ) {
 				continue;
 			}
 
+			if ( count( $values ) !== count( $headers ) || count( $rows ) >= 5000 || count( $headers ) > 64 ) {
+				fclose( $stream );
+				return new WP_Error( 'invalid_csv', 'Sheet exceeds limits or has an incomplete row.' );
+			}
 			$row = array();
 			foreach ( $headers as $idx => $header ) {
 				$row[ $header ] = isset( $values[ $idx ] ) ? trim( $values[ $idx ] ) : '';

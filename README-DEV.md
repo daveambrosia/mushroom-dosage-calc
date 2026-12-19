@@ -1,12 +1,16 @@
 # Ambrosia Dosage Calculator - Developer Documentation
 
+See [security and recovery](docs/SECURITY.md) before building or installing a release.
+The updater requires authenticated key provisioning. Run
+`python3 tests/packaging/security.py` alongside the archive and bootstrap checks.
+
 ## Setup
 
-This guide covers plugin 2.26.4 and database schema 2.1.0.
+This guide covers plugin 2.26.5 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
-PHP 8.3 and Node.js 22 as in CI, with Composer 2 and npm. Run from the
-plugin directory.
+PHP 8.3, Node.js 22.12 or later in the 22.x line, Composer 2 and npm.
+Run from the plugin directory.
 
 ```bash
 composer install
@@ -22,6 +26,18 @@ Production loads minified files. With `WP_DEBUG` on, check the unminified
 bundle and standalone maker scripts too.
 
 Reserve `bash build-zip.sh [version]` for packaging. It can stamp versions.
+Packaging needs Python 3.9+ and its standard library. Local builds default
+to a new private temporary directory and print the ZIP path. Set `OUTPUT_DIR`
+to choose a different destination outside the web root. CI uses the runner's
+temporary directory.
+
+List each runtime file in `bin/release-files.txt`, sorted in byte order.
+Keep both debug and production variants and required licenses. The builder
+rejects symlinks and missing or empty files. It sets ZIP file modes to
+`0644` and validates the archive before replacing an existing ZIP.
+Run `python3 -B tests/packaging/archive.py` and
+`python3 tests/packaging/bootstrap.py` to exercise the file and HTTP guards.
+
 To inspect a package without stamping or rebuilding, use a private output
 directory after a local build. Run the smoke check against a disposable
 WordPress site as shown in the CI workflow.
@@ -29,6 +45,7 @@ WordPress site as shown in the CI workflow.
 ```bash
 out=$(mktemp -d)
 OUTPUT_DIR="$out" bash build-zip.sh --no-stamp
+python3 bin/release.py --verify "$out"/*.zip
 unzip -q "$out"/*.zip -d "$out"
 bash tests/packaging/manifest.sh "$out/ambrosia-dosage-calculator"
 ```
@@ -301,7 +318,9 @@ map model validation errors to 400. Storage failures remain server errors.
 - Preview JSON settings changes before applying them. Confirm calculator
   replacement and Google Sheets settings and scheduling independently.
   Generate a fresh preview if the saved configuration has changed.
-- Choose CSV **Restore exported rows by short code** explicitly to preserve
+- Use **Backup JSON** for new backups. Spreadsheet CSV can contain literal
+  apostrophes to protect text and is intended for viewing.
+- For historical CSV backups choose **Restore exported rows by short code** explicitly to preserve
   codes and visibility. Both catalog tables must use InnoDB. Resolve code
   conflicts before retrying. Use ordinary import modes for older files
   lacking restore fields.

@@ -218,7 +218,8 @@ class ADC_QR_Handler {
 	 * @return array|null Legacy product if this request qualifies.
 	 */
 	public static function process_legacy_request( $parsed = null ) {
-		if ( ! self::has_legacy_params() ) {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Measure only the raw byte count.
+		if ( strlen( $_SERVER['QUERY_STRING'] ?? '' ) > 65536 || ! self::has_legacy_params() ) {
 			return null;
 		}
 
@@ -289,7 +290,7 @@ class ADC_QR_Handler {
 				$ip
 			)
 		);
-		if ( $recent >= 5 ) {
+		if ( null === $recent || $recent >= 5 ) {
 			return false;
 		}
 

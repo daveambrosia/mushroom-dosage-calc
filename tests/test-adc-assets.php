@@ -7,6 +7,26 @@
 
 /** Count the page lookup itself, independently of the option and catalog caches. */
 class Test_ADC_Assets extends WP_UnitTestCase {
+	/** Both screens must use the same packaged copy, even with different script handles. */
+	public function test_shared_qr_library() {
+		global $wp_scripts, $wp_styles;
+		$old_scripts = $wp_scripts;
+		$old_styles  = $wp_styles;
+		$wp_scripts  = new WP_Scripts();
+		$wp_styles   = new WP_Styles();
+		try {
+			adc()->enqueue_admin_assets( 'dosage-calculator-qr-generator' );
+			adc()->enqueue_calculator_assets( true );
+			foreach ( array( 'qrcode-js', 'adc-qrcode-lib' ) as $handle ) {
+				$this->assertTrue( wp_script_is( $handle, 'enqueued' ) );
+				$this->assertSame( ADC_PLUGIN_URL . 'public/js/vendor/qrcode.min.js', $wp_scripts->registered[ $handle ]->src );
+			}
+		} finally {
+			$wp_scripts = $old_scripts;
+			$wp_styles  = $old_styles;
+		}
+	}
+
 	/**
 	 * Cover shortcode discovery and late asset requests.
 	 *

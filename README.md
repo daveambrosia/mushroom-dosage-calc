@@ -34,7 +34,7 @@ For educational and spiritual purposes only.
   generate their own codes that open the calculator pre-filled.
 - Admin management of strains and edibles, CSV and Google Sheets import, and a member
   submission queue.
-- Self-updates from GitHub Releases.
+- Verifies signed GitHub updates when configured with trusted keys.
 
 ## How dosing works
 
@@ -102,13 +102,13 @@ Takes no attributes:
 
 ## Installation
 
-1. Download the latest `ambrosia-dosage-calculator-vX.Y.Z.zip` from the
-   [Releases](https://github.com/daveambrosia/mushroom-dosage-calc/releases) page.
-2. In WordPress, go to **Plugins, Add New, Upload Plugin**, choose the zip, and activate.
+1. Follow the [independent verification procedure](docs/SECURITY.md) before
+   installing a ZIP or upgrading from the legacy updater.
+2. Have the site administrator install and activate the verified package.
 3. Create a page, add `[dosage_calculator]` to it, and publish.
 
-Once installed, the plugin checks GitHub Releases for new versions and offers updates on
-the WordPress Plugins screen like any other plugin.
+This checkout has no release key pinned. Automatic upgrades remain blocked
+until a trusted key is provisioned. Signed updates need Sodium and ZipArchive.
 
 ## Managing the calculator
 
@@ -127,7 +127,7 @@ Everything is under **Dosage Calc** in the WordPress admin menu.
 - **Template Builder**: create custom visual templates, usable by slug in the `template`
   attribute.
 - **Import / Export**: bulk-import strains and edibles from a CSV file or a Google Sheet
-  (with optional scheduled auto-sync), and export the database as CSV or JSON. For CSV
+  (with optional scheduled auto-sync), and use JSON for backups or CSV for spreadsheets. For CSV
   and Sheets, edible compound values are the package total and are divided by the piece
   count on import; mushroom values are micrograms per gram.
 - **Generate QR Codes**: print QR codes for church products. These use short URLs of the

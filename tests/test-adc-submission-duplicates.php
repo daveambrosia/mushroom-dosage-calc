@@ -276,4 +276,117 @@ class Test_ADC_Submission_Duplicates extends WP_UnitTestCase {
 		$this->assertSame( 0, $this->sent );
 		$this->assertSame( $attempts, get_transient( $key ) );
 	}
+
+	/** Quota and duplicate tests never forced a database diagnostic. */
+	public function test_private_insert_failure(): void {
+		global $wpdb;
+		$table  = ADC_DB::table( 'submissions' );
+		$fail   = static fn( $sql ) => str_starts_with( $sql, "INSERT INTO `$table`" ) ? 'INSERT INTO missing_private_marker VALUES (1)' : $sql;
+		$data   = array(
+			'name'       => 'PrivateFixture',
+			'psilocybin' => 1200,
+		);
+		$before = ADC_Submissions::count_by_status();
+		$file   = tempnam( sys_get_temp_dir(), 'adc' );
+		// phpcs:ignore WordPress.PHP.IniSet.Risky -- Capture and restore the test process log.
+		$old = ini_set( 'error_log', $file );
+		add_filter( 'query', $fail );
+		try {
+			$response = $this->submit( 'strain', $data );
+			$log      = file_get_contents( $file );
+		} finally {
+			remove_filter( 'query', $fail );
+			// phpcs:ignore WordPress.PHP.IniSet.Risky -- Capture and restore the test process log.
+			ini_set( 'error_log', $old );
+			wp_delete_file( $file );
+		}
+		$this->assertSame( 500, $response->get_status() );
+		$this->assertSame( $before, ADC_Submissions::count_by_status() );
+		$this->assertSame( 0, $this->sent );
+		$body = $response->get_data();
+		$this->assertDoesNotMatchRegularExpression( '/private_marker|INSERT INTO|PrivateFixture/i', wp_json_encode( $body ) . $log );
+		$this->assertSame( 'db_error', $body['code'] );
+		$this->assertStringContainsString( $body['data']['reference'], $log );
+		$this->assertSame( 200, $this->submit( 'strain', $data )->get_status() );
+		$this->assertSame( 1, $this->sent );
+	}
+
+	/** Check the queue boundary independently of product validation. */
+	public function test_private_moderation_fields(): void {
+		$mail = '';
+		add_filter(
+			'pre_wp_mail',
+			static function ( $result, $args ) use ( &$mail ) {
+				$mail .= $args['subject'] . $args['message'];
+				return true;
+			},
+			20,
+			2
+		);
+		foreach ( array( 'strain', 'edible' ) as $type ) {
+			foreach ( array( 'qr_scan', 'user_submit' ) as $source ) {
+				$id = ADC_Submissions::create(
+					array(
+						'type'            => $type,
+						'source'          => $source,
+						'data'            => array(
+							'name'               => wp_generate_uuid4(),
+							'psilocybin'         => 500,
+							'pieces_per_package' => 4,
+						),
+						'submitter_name'  => 'PrivateName',
+						'submitter_email' => 'privateemail@example.org',
+						'submitter_notes' => 'PrivateNote',
+						'ip_address'      => '192.0.2.199',
+						'user_agent'      => 'PrivateAgent',
+					)
+				);
+				$this->assertSame( 'PrivateNote', ADC_Submissions::get( $id )['submitter_notes'] );
+				$product = ADC_Submissions::approve( $id, 'PrivateReview' );
+				$this->assertIsInt( $product );
+				ADC_Submissions::delete( $id );
+				$model   = 'strain' === $type ? ADC_Strains::class : ADC_Edibles::class;
+				$row     = $model::get( $product );
+				$pattern = '/Private(?:Name|Note|Review|Agent|Email)|192\.0\.2\.199/i';
+				$this->assertDoesNotMatchRegularExpression( $pattern, wp_json_encode( $row ) . $mail );
+				$this->assertDoesNotMatchRegularExpression( $pattern, wp_json_encode( $model::format_for_api( $row ) ) );
+				$request  = new WP_REST_Request( 'GET', '/adc/v1/admin/' . $type . 's/export' );
+				$callback = 'admin_export_' . $type . 's';
+				foreach ( array( 'csv', 'json' ) as $format ) {
+					$request->set_param( 'format', $format );
+					$body = ADC_REST_API::$callback( $request )->get_data();
+					$this->assertStringContainsString( $row['short_code'], $body );
+					$this->assertDoesNotMatchRegularExpression( $pattern, $body );
+				}
+				$items  = array_column( json_decode( $body, true ), null, 'short_code' );
+				$backup = $items[ $row['short_code'] ];
+				$model::delete( $product );
+				require_once ADC_PLUGIN_DIR . 'admin/class-adc-json-importer.php';
+				$restore  = new ReflectionMethod( ADC_JSON_Importer::class, 'save_product' );
+				$restored = $restore->invoke( null, $type, 'skip', $backup, $backup );
+				$this->assertIsInt( $restored );
+				$this->assertDoesNotMatchRegularExpression( $pattern, wp_json_encode( $model::get( $restored ) ) );
+			}
+		}
+		$this->assertStringContainsString( 'admin.php?page=dosage-calculator-submissions', $mail );
+	}
+
+	/** Bound metadata too, even for a tiny product. */
+	public function test_private_request_limit(): void {
+		$request = new WP_REST_Request( 'POST', '/adc/v1/submit' );
+		$request->set_header( 'Content-Type', 'application/json' );
+		$request->set_body(
+			wp_json_encode(
+				array(
+					'type'  => 'strain',
+					'data'  => array(
+						'name'       => 'Bound',
+						'psilocybin' => 1,
+					),
+					'notes' => str_repeat( 'a', 65536 ),
+				)
+			)
+		);
+		$this->assertSame( 413, rest_do_request( $request )->get_status() );
+	}
 }

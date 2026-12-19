@@ -206,4 +206,37 @@ class Test_ADC_Export_Units extends WP_UnitTestCase {
 		$this->assertSame( 5000, $json_rows[0]['psilocybin'], 'JSON formatter must stay per-piece' );
 		$this->assertSame( 10, $csv_rows[0]['pieces_per_package'] );
 	}
+	/** Numeric assertions previously missed spreadsheet text. */
+	public function test_exchange_csv_text(): void {
+		$this->assertIsInt(
+			ADC_Strains::create(
+				array(
+					'name'       => '=Literal',
+					'psilocybin' => 1234,
+					'notes'      => '@Note',
+				)
+			)
+		);
+		$request = new WP_REST_Request( 'GET', '/adc/v1/admin/strains/export' );
+		$request->set_param( 'format', 'csv' );
+		$csv = ADC_REST_API::admin_export_strains( $request )->get_data();
+		$this->assertStringContainsString( "'=Literal", $csv );
+		$this->assertStringContainsString( "'@Note", $csv );
+		$request->set_param( 'format', 'json' );
+		$this->assertStringContainsString( '"=Literal"', ADC_REST_API::admin_export_strains( $request )->get_data() );
+	}
+
+	/** Quarantine old generated notes while retaining multiline editorial text. */
+	public function test_security_spreadsheet_fields(): void {
+		$editorial = "α, \"literal\"\nsecond";
+		$this->assertSame( $editorial, ADC_REST_API::editorial_notes( $editorial ) );
+		$this->assertSame( '', ADC_REST_API::editorial_notes( "User submitted by Fixture (fixture@example.org)\nPrivate" ) );
+		$row  = array( $editorial, 123, -4, '=Text', '+Text', '-Text', '@Text', '　=Text', "  \t@Text", '＝Text' );
+		$safe = ADC_REST_API::spreadsheet_row( $row );
+		$this->assertSame( array_slice( $row, 0, 3 ), array_slice( $safe, 0, 3 ) );
+		foreach ( array_slice( $safe, 3 ) as $value ) {
+			$this->assertStringStartsWith( "'", $value );
+		}
+		$this->assertSame( $safe, ADC_REST_API::spreadsheet_row( $safe ) );
+	}
 }

@@ -1,5 +1,11 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.26.5 — 2026-12-19
+
+- Redact submission storage failures, limit intake size, keep personal details out of new catalog notes and send reviewers a private queue link.
+- Separate spreadsheet exports from JSON backups. Restore editorial notes and sort order and reject incomplete Sheets downloads.
+- Require signed GitHub releases, restrict workflow permissions and verify vendor inventory before packaging. Follow [the bootstrap procedure](docs/SECURITY.md) before upgrading. Release key provisioning remains pending.
+
 ## 2.26.4 — 2026-12-18
 
 - Show successful short code opens in Strains and Edibles and sort by most

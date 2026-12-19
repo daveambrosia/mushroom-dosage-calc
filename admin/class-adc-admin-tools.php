@@ -118,8 +118,8 @@ class ADC_Admin_Tools {
 					<tr>
 						<th>Strains</th>
 						<td>
-							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Export CSV</a>
-							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Export JSON</a>
+							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Spreadsheet CSV</a>
+							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=strains&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Backup JSON</a>
 							<p class="description">
 							<?php
 							global $wpdb;
@@ -131,15 +131,15 @@ class ADC_Admin_Tools {
 					<tr>
 						<th>Edibles</th>
 						<td>
-							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Export CSV</a>
-							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Export JSON</a>
+							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=csv&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Spreadsheet CSV</a>
+							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=edibles&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Backup JSON</a>
 							<p class="description"><?php echo (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . ADC_DB::table( 'edibles' ) ); ?> edibles</p>
 						</td>
 					</tr>
 					<tr>
 						<th>Settings</th>
 						<td>
-							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=settings&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Export JSON</a>
+							<a href="<?php echo esc_url( admin_url( 'admin-ajax.php?action=adc_export&type=settings&format=json&_wpnonce=' . wp_create_nonce( 'adc_export' ) ) ); ?>" class="button">Backup JSON</a>
 							<p class="description">Calculator settings and configuration</p>
 						</td>
 					</tr>
@@ -270,11 +270,11 @@ class ADC_Admin_Tools {
 
 			if ( ! empty( $data ) && is_array( $data ) && isset( $data[0] ) && is_array( $data[0] ) ) {
 				// Header row from export field keys
-				fputcsv( $output, array_keys( $data[0] ), ',', '"', '\\' );
+				fputcsv( $output, array_keys( $data[0] ), ',', '"', '' );
 				// Data rows
 				foreach ( $data as $row ) {
 					if ( is_array( $row ) ) {
-						fputcsv( $output, $row, ',', '"', '\\' );
+						fputcsv( $output, ADC_REST_API::spreadsheet_row( $row ), ',', '"', '' );
 					}
 				}
 			}
@@ -324,7 +324,7 @@ class ADC_Admin_Tools {
 					'norbaeocystin' => intval( $strain['norbaeocystin'] ),
 					'aeruginascin'  => intval( $strain['aeruginascin'] ),
 					'is_active'     => intval( $strain['is_active'] ),
-					'notes'         => $strain['notes'],
+					'notes'         => ADC_REST_API::editorial_notes( $strain['notes'] ),
 					'sort_order'    => intval( $strain['sort_order'] ),
 				);
 			},
@@ -364,7 +364,7 @@ class ADC_Admin_Tools {
 					'norbaeocystin'      => intval( $edible['norbaeocystin'] ) * $pieces,
 					'aeruginascin'       => intval( $edible['aeruginascin'] ) * $pieces,
 					'is_active'          => intval( $edible['is_active'] ),
-					'notes'              => $edible['notes'],
+					'notes'              => ADC_REST_API::editorial_notes( $edible['notes'] ),
 					'sort_order'         => intval( $edible['sort_order'] ),
 				);
 			},

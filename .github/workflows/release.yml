@@ -1,55 +1,56 @@
 name: Release
-
-# Cutting a release: push a tag like v2.26.1. This workflow builds the zip
-# with build-zip.sh (which runs the full build + version stamping) and
-# attaches it to a GitHub release under the EXACT asset name the plugin's
-# self-updater requires (ambrosia-dosage-calculator-v<version>.zip).
-# The updater deliberately refuses GitHub's source zipball, so a release
-# without this asset updates nobody.
-
 on:
   push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: build
     runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install JS dependencies
-        run: npm ci
-
-      - name: Build release zip for the tagged version
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+      - name: Verify tag, digest and version without executing checkout code
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          export PATH="$PWD/node_modules/.bin:$PATH"
-          VERSION="${GITHUB_REF_NAME#v}"
-          # The tag must match what the tagged tree says it is — checked
-          # BEFORE build-zip.sh, which stamps the version and would make a
-          # later comparison always pass. A tag pushed from a branch whose
-          # ADC_VERSION disagrees would otherwise ship a mislabeled build.
-          CONST=$(grep "define.*ADC_VERSION" ambrosia-dosage-calculator.php | sed "s/.*'\([0-9.]*\)'.*/\1/")
-          if [ "$CONST" != "$VERSION" ]; then
-            echo "::error::Tag v$VERSION does not match ADC_VERSION $CONST in the tagged tree. Bump the version (build-zip.sh does this) and commit before tagging."
-            exit 1
-          fi
-          bash build-zip.sh "$VERSION"
-
-      - name: Create GitHub release with the zip asset
+          [[ "$GITHUB_REPOSITORY" == daveambrosia/mushroom-dosage-calc ]]
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" == "$GITHUB_SHA" ]]
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          zip="ambrosia-dosage-calculator-$GITHUB_REF_NAME.zip"
+          printf '%s  %s\n' "$DIGEST" "$zip" | sha256sum --check
+          unzip -tq "$zip"
+          unzip -p "$zip" ambrosia-dosage-calculator/ambrosia-dosage-calculator.php | grep -Fx "define( 'ADC_VERSION', '${GITHUB_REF_NAME#v}' );"
+          printf '%s\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$zip" "$DIGEST" > release.txt
+      - name: Sign verified identity with Ed25519
+        env:
+          SIGNING_KEY: ${{ secrets.ADC_ED25519_PEM }}
+          PUBLIC_KEY: ${{ vars.ADC_ED25519_PUBLIC }}
+        run: |
+          set -eo pipefail
+          zip="ambrosia-dosage-calculator-$GITHUB_REF_NAME.zip"
+          openssl pkey -in <(printf '%s' "$SIGNING_KEY") -pubout -out public.pem
+          test -n "$PUBLIC_KEY"
+          [[ "$(openssl pkey -pubin -in public.pem -outform DER | tail -c 32 | base64 -w0)" == "$PUBLIC_KEY" ]]
+          unzip -p "$zip" ambrosia-dosage-calculator/includes/class-adc-github-updater.php | grep -F "'$PUBLIC_KEY'"
+          openssl pkeyutl -sign -rawin -inkey <(printf '%s' "$SIGNING_KEY") -in release.txt -out "$zip.sig"
+          openssl pkeyutl -verify -rawin -pubin -inkey public.pem -in release.txt -sigfile "$zip.sig"
+      - name: Publish signed package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" \
-            "build/ambrosia-dosage-calculator-v$VERSION.zip" \
-            --title "v$VERSION" \
-            --generate-notes
+          zip="ambrosia-dosage-calculator-$GITHUB_REF_NAME.zip"
+          gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sig" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

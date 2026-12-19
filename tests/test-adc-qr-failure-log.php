@@ -127,4 +127,29 @@ class Test_ADC_QR_Failure_Log extends WP_UnitTestCase {
 		$this->assertSame( array(), ADC_QR_Failure_Log::entries() );
 		$this->assertEmpty( get_option( self::OPTION ) );
 	}
+
+	/** The cutoff itself expires. Recent counters survive the same prune. */
+	public function test_security_retention_boundary(): void {
+		$cutoff = time() - 90 * DAY_IN_SECONDS;
+		$base   = array(
+			'reason' => 'missing',
+			'count'  => 1,
+		);
+		update_option(
+			self::OPTION,
+			array(
+				array(
+					'last_seen' => $cutoff,
+					'code'      => 'OLD',
+				) + $base,
+				array(
+					'last_seen' => $cutoff + 60,
+					'code'      => 'NEW',
+				) + $base,
+			),
+			false
+		);
+		ADC_QR_Failure_Log::prune();
+		$this->assertSame( array( 'NEW' ), array_column( get_option( self::OPTION ), 'code' ) );
+	}
 }

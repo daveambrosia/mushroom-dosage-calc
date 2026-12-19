@@ -133,6 +133,43 @@ class ADC_Submissions {
 	 * @return int|WP_Error New submission ID, original ID for a counted repeat QR, or failure.
 	 */
 	public static function create( $data, ?callable $allow_scan = null ) {
+		global $wpdb;
+		$previous = $wpdb->suppress_errors();
+		try {
+			return self::enqueue( $data, $allow_scan );
+		} finally {
+			$wpdb->suppress_errors( $previous );
+		}
+	}
+
+	/**
+	 * Report only a reference shared by the response and the event log.
+	 *
+	 * @param string $code Stable storage error code.
+	 */
+	public static function storage_failure( string $code = 'db_error' ): WP_Error {
+		$reference = wp_generate_uuid4();
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- No query, request or database diagnostic.
+		error_log( '[ADC] Submission storage failure ' . $reference );
+		return new WP_Error(
+			$code,
+			'Could not save the submission. Please try again.',
+			array(
+				'status'    => 500,
+				'reference' => $reference,
+			)
+		);
+	}
+
+	/**
+	 * Store a submission without exposing wpdb diagnostics.
+	 *
+	 * @param array         $data Submission.
+	 * @param callable|null $allow_scan QR quota check.
+	 * @return mixed
+	 */
+	private static function enqueue( $data, ?callable $allow_scan ) {
+		global $wpdb;
 		$table = ADC_DB::table( 'submissions' );
 
 		$defaults = array(
@@ -152,13 +189,21 @@ class ADC_Submissions {
 
 		// Check blacklist
 		if ( ! empty( $data['ip_address'] ) ) {
-			if ( self::is_blacklisted( 'ip', $data['ip_address'] ) ) {
+			$blocked = self::is_blacklisted( 'ip', $data['ip_address'] );
+			if ( $wpdb->last_error ) {
+				return self::storage_failure();
+			}
+			if ( $blocked ) {
 				return new WP_Error( 'blacklisted', 'Submissions from this IP address are not allowed.' );
 			}
 		}
 
 		if ( ! empty( $data['submitter_email'] ) ) {
-			if ( self::is_blacklisted( 'email', $data['submitter_email'] ) ) {
+			$blocked = self::is_blacklisted( 'email', $data['submitter_email'] );
+			if ( $wpdb->last_error ) {
+				return self::storage_failure();
+			}
+			if ( $blocked ) {
 				return new WP_Error( 'blacklisted', 'Submissions from this email address are not allowed.' );
 			}
 		}
@@ -221,8 +266,7 @@ class ADC_Submissions {
 				}
 				$result = $wpdb->insert( $table, $insert_data );
 				if ( false === $result ) {
-					error_log( '[ADC] Submission create failed: ' . $wpdb->last_error );
-					return new WP_Error( 'db_error', $wpdb->last_error );
+					return new WP_Error( 'db_error' );
 				}
 				$inserted = true;
 				return $wpdb->insert_id;
@@ -231,9 +275,13 @@ class ADC_Submissions {
 			'qr_scan' === $insert_data['source']
 		);
 
+		if ( is_wp_error( $id ) && in_array( $id->get_error_code(), array( 'db_error', 'pending_lookup_failed', 'catalog_lookup_failed', 'catalog_lock_failed' ), true ) ) {
+			return self::storage_failure( $id->get_error_code() );
+		}
+
 		// Release the catalog lock before invoking mail hooks.
 		if ( $inserted ) {
-			self::maybe_send_notification( $id, $insert_data );
+			self::maybe_send_notification();
 		}
 
 		return $id;
@@ -544,12 +592,7 @@ class ADC_Submissions {
 			return $check;
 		}
 		$data['category'] = 'community';
-		$data['notes']    = sprintf(
-			"User submitted by %s (%s)\n%s",
-			$submission['submitter_name'] ?: 'Anonymous',
-			$submission['submitter_email'] ?: 'No email',
-			$submission['submitter_notes'] ?: ''
-		);
+		$data['notes']    = '';
 
 		$model   = 'strain' === $submission['type'] ? ADC_Strains::class : ADC_Edibles::class;
 		$catalog = ADC_DB::table( $submission['type'] . 's' );
@@ -887,39 +930,16 @@ class ADC_Submissions {
 	/**
 	 * Send notification email for new submission
 	 *
-	 * @param int   $id   Submission ID.
-	 * @param array $data Sanitized submission data.
 	 * @return void
 	 */
-	private static function maybe_send_notification( $id, $data ) {
+	private static function maybe_send_notification() {
 		$email = ADC_DB::get_setting( 'submission_notification_email', '' );
 
 		if ( empty( $email ) || ! is_email( $email ) ) {
 			return;
 		}
 
-		$parsed_data = json_decode( $data['data'], true );
-		$name        = $parsed_data['name'] ?? 'Unknown';
-
-		$subject = sprintf( '[Dosage Calculator] New %s submission: %s', ucfirst( $data['type'] ), $name );
-
-		$message = sprintf(
-			"A new %s has been submitted for review.\n\n" .
-			"Name: %s\n" .
-			"Submitted by: %s (%s)\n" .
-			"IP Address: %s\n\n" .
-			"Notes: %s\n\n" .
-			'Review at: %s',
-			$data['type'],
-			$name,
-			$data['submitter_name'] ?: 'Anonymous',
-			$data['submitter_email'] ?: 'No email',
-			$data['ip_address'],
-			$data['submitter_notes'] ?: 'None',
-			admin_url( 'admin.php?page=dosage-calculator-submissions' )
-		);
-
-		wp_mail( $email, $subject, $message );
+		wp_mail( $email, '[Dosage Calculator] New submission', 'Review the pending queue: ' . admin_url( 'admin.php?page=dosage-calculator-submissions' ) );
 	}
 
 	/**
