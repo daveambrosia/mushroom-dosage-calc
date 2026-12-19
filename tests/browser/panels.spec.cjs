@@ -1,4 +1,4 @@
-const { test, expect } = require('./fixture.cjs');
+const { test, expect, productPicker, chooseProduct } = require('./fixture.cjs');
 
 // The usual calculator fixture has both tabs, so its default can never point
 // at a panel omitted by the shortcode. These pages use the opposite default.
@@ -8,7 +8,7 @@ for (const [panel, other, product] of [
 ]) {
     test(`BUG-018 only ${panel} stays usable against defaults, query and hash`, async ({ page, baseURL }) => {
         const url = new URL('/?pagename=only-' + panel, baseURL);
-        const picker = page.locator(`#adc-${product}-select`);
+        const picker = productPicker(page, product);
         for (const suffix of ['', '&t=' + other[0], '#' + other]) {
             await page.goto(url.href + suffix);
             // The two REST requests finish after the initial HTML is visible.
@@ -25,7 +25,7 @@ for (const [panel, other, product] of [
         await expect(picker).toBeVisible();
         await page.reload();
         await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
-        await picker.selectOption('custom');
+        await chooseProduct(page, product, 'custom');
         await expect(page.locator(`#adc-custom-${product}-wrapper`)).toBeVisible();
     });
 }
@@ -43,7 +43,7 @@ test('BUG-018 hash wins over query with both tabs and ArrowRight moves focus', a
     await expect(edibles).toBeFocused();
     await expect(edibles).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#adc-edible-select')).toBeVisible();
-    await expect(page.locator('#adc-strain-select')).toBeHidden();
+    await expect(productPicker(page, 'strain')).toBeHidden();
 });
 
 test('BUG-020 inline labels name and focus each custom field with the correct units', async ({ page }) => {
@@ -53,7 +53,7 @@ test('BUG-020 inline labels name and focus each custom field with the correct un
         ['edibles', 'edible', 'mcg/package'],
     ]) {
         await page.locator('#adc-tab-' + tab).click();
-        await page.locator(`#adc-${product}-select`).selectOption('custom');
+        await chooseProduct(page, product, 'custom');
         const grid = page.locator(`#adc-custom-${product}-wrapper`);
         const fields = ['Psilocybin', 'Psilocin', 'Norpsilocin', 'Baeocystin', 'Norbaeocystin', 'Aeruginascin'];
         if (product === 'edible') fields.push('Pieces/Package');

@@ -1,4 +1,4 @@
-const { test, expect } = require('./fixture.cjs');
+const { test, expect, productPicker, chooseProduct } = require('./fixture.cjs');
 
 function missingProduct(page) {
     return page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: /product.*not found/i });
@@ -11,7 +11,7 @@ for (const kind of ['strain', 'edible']) {
         link.searchParams.set('code', 'qa-' + kind);
         await page.goto(link.href);
         const select = page.locator('#adc-' + kind + '-select');
-        await expect(select).toBeVisible();
+        await expect(productPicker(page, kind)).toBeVisible();
         await expect(select).toHaveValue('QA-' + kind.toUpperCase());
         await expect(page.locator('.adc-result-card').first()).toBeVisible();
         link.searchParams.set('type', kind);
@@ -19,7 +19,7 @@ for (const kind of ['strain', 'edible']) {
         await page.goto(link.href);
         await expect(missingProduct(page)).toBeVisible();
         await expect(page.locator('.adc-result-card')).toHaveCount(0);
-        await select.selectOption('QA-' + kind.toUpperCase());
+        await chooseProduct(page, kind, 'QA-' + kind.toUpperCase());
         await expect(missingProduct(page)).toHaveCount(0);
         expect(new URL(page.url()).searchParams.has('code')).toBe(false);
         await page.reload();
@@ -43,7 +43,7 @@ test('BUG-024 unknown short code suspends both remembered products until a valid
     await edible.selectOption('QA-EDIBLE');
     await expect(page.locator('#adc-edible-results .adc-result-card')).toHaveCount(5);
     await page.locator('#adc-tab-mushrooms').click();
-    await strain.selectOption('user-1');
+    await chooseProduct(page, 'strain', 'user-1');
     await expect(ranges).toHaveCount(5);
 
     await page.goto(new URL('/?adc_code=NO-SUCH-QR', baseURL).href);
@@ -71,7 +71,7 @@ test('BUG-024 unknown short code suspends both remembered products until a valid
     await expect(weight).toHaveValue('180');
     await checkSuspended();
     await page.locator('#adc-tab-mushrooms').click();
-    await strain.selectOption('QA-STRAIN');
+    await chooseProduct(page, 'strain', 'QA-STRAIN');
     const checkRecovered = async () => {
         await expect(strain).toHaveValue('QA-STRAIN');
         await expect(missingProduct(page)).toHaveCount(0);

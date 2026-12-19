@@ -78,7 +78,7 @@ class ADC_QR_Generator {
 					
 					<div class="adc-qr-tab-content active" id="adc-qr-strains">
 						<div class="adc-qr-search">
-							<input type="text" id="adc-strain-search" placeholder="Search strains...">
+							<input type="search" id="adc-strain-search" aria-label="Search strains by name or code" placeholder="Search by name or code" autocomplete="off">
 						</div>
 						<div class="adc-qr-list" id="adc-strain-list">
 							<?php foreach ( $strains as $strain ) : ?>
@@ -232,14 +232,58 @@ class ADC_QR_Generator {
 			});
 			
 			// Search filtering
-			$('#adc-strain-search').on('input', function() {
-				const search = $(this).val().toLowerCase();
-				$('#adc-strain-list .adc-qr-item').each(function() {
-					const name = $(this).data('name');
-					$(this).toggle(name.indexOf(search) !== -1);
+			const strainSearch = $('#adc-strain-search');
+			const strainList = $('#adc-strain-list');
+			const strainStatus = $('<div role="status"></div>').insertBefore(strainList);
+			strainSearch.on('input', function() {
+				const search = this.value.trim().toLowerCase();
+				let count = 0;
+				strainList.find('.adc-qr-item').each(function() {
+					const match = this.textContent.toLowerCase().includes(search);
+					$(this).toggle(match);
+					if (match) count++;
 				});
+				strainList.scrollTop(0);
+				strainStatus.text(count ? count + (count === 1 ? ' result' : ' results') : 'No matches. Try another name or code.');
 			});
-			
+
+			// Keep the original checkboxes for batch generation and older browsers.
+			const picker = document.createElement('dialog');
+			if (picker.showModal) {
+				const panel = $('#adc-qr-strains');
+				const boxes = strainList.find('input');
+				const summary = $('<div id="adc-qr-strain-summary"></div>');
+				const trigger = $('<button type="button" class="button">Choose strains</button>');
+				const done = $('<button type="button" class="button button-primary">Done</button>');
+				const cancel = $('<button type="button" class="button">Cancel</button>');
+				let previous;
+				picker.id = 'adc-qr-strain-picker';
+				picker.setAttribute('aria-labelledby', 'adc-qr-strain-heading');
+				$(picker).append('<h2 id="adc-qr-strain-heading">Choose strains</h2>', panel.children(),
+					$('<div class="adc-qr-actions"></div>').append(done, cancel));
+				panel.append(trigger.attr('aria-haspopup', 'dialog'), summary, picker);
+				trigger.on('click', function() {
+					previous = boxes.filter(':checked');
+					strainSearch.val('').trigger('input');
+					picker.showModal();
+					strainSearch.trigger('focus');
+				});
+				done.on('click', function() {
+					const names = boxes.filter(':checked').map(function() {
+						return this.dataset.name + ' (' + this.value + ')';
+					}).get();
+					summary.text(names.join(', '));
+					picker.close();
+				});
+				function discardChanges() {
+					boxes.prop('checked', false);
+					previous.prop('checked', true);
+					picker.close();
+				}
+				cancel.on('click', discardChanges);
+				picker.addEventListener('cancel', discardChanges);
+			}
+
 			$('#adc-edible-search').on('input', function() {
 				const search = $(this).val().toLowerCase();
 				$('#adc-edible-list .adc-qr-item').each(function() {

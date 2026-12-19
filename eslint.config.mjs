@@ -30,6 +30,7 @@ export default [
 			'public/js/modules/adc-math.js',
 			'public/js/modules/adc-dom.js',
 			'public/js/modules/adc-render.js',
+			'public/js/modules/adc-strain-picker.js',
 			'public/js/modules/adc-modals.js',
 			'public/js/modules/adc-collapse.js',
 			'public/js/modules/adc-events.js',

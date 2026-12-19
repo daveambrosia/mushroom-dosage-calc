@@ -1,4 +1,4 @@
-const { test, expect } = require('./fixture.cjs');
+const { test, expect, productPicker } = require('./fixture.cjs');
 
 test('switching tabs shows only the selected product picker', async ({ page }) => {
     for (const [tab, visible, hidden] of [
@@ -8,8 +8,8 @@ test('switching tabs shows only the selected product picker', async ({ page }) =
         const button = page.locator('#adc-tab-' + tab);
         await button.click();
         await expect(button).toHaveAttribute('aria-selected', 'true');
-        await expect(page.locator('#adc-' + visible + '-select')).toBeVisible();
-        await expect(page.locator('#adc-' + hidden + '-select')).toBeHidden();
+        await expect(productPicker(page, visible)).toBeVisible();
+        await expect(productPicker(page, hidden)).toBeHidden();
     }
 });
 

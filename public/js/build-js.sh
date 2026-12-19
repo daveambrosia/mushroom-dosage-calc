@@ -25,6 +25,7 @@ MODULES=(
     adc-math.js
     adc-dom.js
     adc-render.js
+    adc-strain-picker.js
     adc-modals.js
     adc-collapse.js
     adc-events.js

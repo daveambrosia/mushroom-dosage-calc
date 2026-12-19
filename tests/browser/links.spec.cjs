@@ -1,4 +1,4 @@
-const { test, expect } = require('./fixture.cjs');
+const { test, expect, productPicker } = require('./fixture.cjs');
 
 test('BUG-017 generated compact link opens the selected strain without submitting it', async ({ page, baseURL }) => {
     const calculator = new URL(baseURL);
@@ -21,7 +21,7 @@ test('BUG-017 generated compact link opens the selected strain without submittin
     expect(link.searchParams.get('d')).toBe('t_s~n_' + name + '~pb_5000');
     await page.goto(link.href);
     const picker = page.locator('#adc-strain-select');
-    await expect(picker).toBeVisible();
+    await expect(productPicker(page, 'strain')).toBeVisible();
     await expect(picker.locator('option:checked')).toHaveText(name);
     expect(submissions).toEqual([]);
 });
@@ -37,7 +37,7 @@ for (const [type, payload] of [
         link.searchParams.set('d', payload);
         await page.goto(link.href);
         const picker = page.locator('#adc-' + type + '-select');
-        await expect(picker).toBeVisible();
+        await expect(productPicker(page, type)).toBeVisible();
         await expect(picker.locator('option:checked')).toHaveText('Demo');
 
         const cleaned = new URL(page.url());
@@ -45,7 +45,7 @@ for (const [type, payload] of [
         expect(cleaned.searchParams.get('page_id')).toBe(link.searchParams.get('page_id'));
         expect(cleaned.searchParams.get('ref')).toBe('A & B');
         await page.reload();
-        await expect(picker).toBeVisible();
+        await expect(productPicker(page, type)).toBeVisible();
     });
 }
 
@@ -59,6 +59,6 @@ test('BUG-017 compact scan suppresses stale legacy parameters through reload', a
     await page.reload();
     await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
     await expect(page.locator('#adc-edible-select option[value^=scan-]')).toHaveCount(0);
-    await expect(picker).toBeVisible();
+    await expect(productPicker(page, 'strain')).toBeVisible();
     await expect(picker.locator('option:checked')).toHaveText('Demo');
 });

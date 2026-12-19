@@ -44,4 +44,15 @@ async function loginAdmin(page, origin, password) {
     await page.waitForURL(origin + '/wp-admin/**');
 }
 
-module.exports = { test, expect, restrictTraffic, loginAdmin };
+function productPicker(page, kind) {
+    return page.locator(kind === 'strain' ? '#adc-strain-trigger' : '#adc-edible-select');
+}
+
+async function chooseProduct(page, kind, value) {
+    const picker = productPicker(page, kind);
+    if (kind === 'edible') return picker.selectOption(value);
+    await picker.click();
+    await page.locator(`#adc-strain-picker button[value="${value}"]`).click();
+}
+
+module.exports = { test, expect, productPicker, chooseProduct, restrictTraffic, loginAdmin };

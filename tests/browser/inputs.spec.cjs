@@ -1,4 +1,4 @@
-const { test, expect } = require('./fixture.cjs');
+const { test, expect, chooseProduct } = require('./fixture.cjs');
 
 const adjustmentToggle = '[data-section="adjustments"] .adc-collapse-btn';
 const ranges = '#adc-mushroom-results .adc-level-mcg-inline';
@@ -7,7 +7,7 @@ async function selectTestStrain(page) {
     // Initialization waits for both catalogs. Use a synthetic product even on
     // an empty site, and check real ranges so two empty results cannot match.
     await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
-    await page.locator('#adc-strain-select').selectOption('custom');
+    await chooseProduct(page, 'strain', 'custom');
     await page.locator('#adc-custom-strain-wrapper [data-compound="psilocybin"]').fill('5000');
     await expect(page.locator(ranges)).toHaveCount(5);
 }
@@ -178,12 +178,11 @@ for (const type of ['strain', 'edible']) {
         await page.reload();
         await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
         if (edible) await page.getByRole('tab', { name: /Edibles/ }).click();
-        const select = page.locator('#adc-' + type + '-select');
         const cards = page.locator((edible ? '#adc-edible-results' : '#adc-mushroom-results') + ' .adc-result-card');
         for (const id of Object.keys(saved).filter(id => id !== 'scan-4')) {
-            await select.selectOption('scan-4');
+            await chooseProduct(page, type, 'scan-4');
             await expect(cards).toHaveCount(5);
-            await select.selectOption(id);
+            await chooseProduct(page, type, id);
             await expect(cards).toHaveCount(0);
             await expect(page.locator('.adc-input-error-msg:visible')).toContainText(/rescan/i);
         }

@@ -1,4 +1,4 @@
-const { test, expect, restrictTraffic, loginAdmin } = require('./fixture.cjs');
+const { test, expect, chooseProduct, restrictTraffic, loginAdmin } = require('./fixture.cjs');
 
 // Keep the temporary administrator login out of failure traces.
 test.use({ trace: 'off' });
@@ -57,8 +57,8 @@ test('IMP-008 admins see one open per product visit and can sort either catalog'
             expect(await count()).toBe(before + 1);
             await page.reload();
             await expect(picker).toHaveValue(code);
-            await picker.selectOption('custom');
-            await picker.selectOption(code);
+            await chooseProduct(page, kind, 'custom');
+            await chooseProduct(page, kind, code);
             await admin.getByRole('link', { name: 'Sort by most opens' }).click();
             await expect(admin.getByRole('link', { name: 'Sort by name' })).toBeVisible();
             expect(await count()).toBe(before + 2);

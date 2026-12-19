@@ -529,6 +529,176 @@
 		outline: none;
 	}
 
+	/* Keep search and the current result count above the scrollable catalog. */
+	#adc-calculator #adc-strain-trigger {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: .75rem;
+		text-align: left;
+		overflow-wrap: anywhere;
+	}
+
+	#adc-strain-trigger::after {
+		content: "";
+		flex: none;
+		width: .5rem;
+		height: .5rem;
+		margin: 0 .4rem .25rem 0;
+		border: solid currentColor;
+		border-width: 0 2px 2px 0;
+		transform: rotate(45deg);
+	}
+
+	#adc-strain-picker {
+		width: min(30rem, 94vw);
+		height: min(36rem, 85vh);
+		height: min(36rem, 85dvh);
+		margin: auto;
+		padding: 0;
+		color: var(--adc-text);
+		background: var(--adc-surface);
+		border: var(--adc-border-width) solid var(--adc-border);
+		border-radius: var(--adc-radius);
+		box-shadow: 0 16px 56px #0004;
+	}
+
+	#adc-calculator[data-template="glass"] #adc-strain-picker {
+		background: var(--adc-bg);
+	}
+
+	#adc-strain-picker::backdrop {
+		background: rgb(10 18 36 / 56%);
+	}
+
+	#adc-strain-picker[open] {
+		display: flex;
+		flex-direction: column;
+	}
+
+	#adc-strain-picker .adc-picker-header,
+	#adc-strain-picker .adc-picker-search {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin: .5rem 1rem 0;
+	}
+
+	#adc-strain-picker .adc-picker-header {
+		font-size: 1.125rem;
+	}
+
+	#adc-strain-picker .adc-picker-header button {
+		font-size: 1.5rem;
+		padding: 0;
+		width: 44px;
+		min-height: 44px;
+	}
+
+	#adc-strain-picker .adc-picker-search {
+		border: 1px solid var(--adc-input-border);
+		background: var(--adc-input-bg);
+		border-radius: var(--adc-radius);
+	}
+
+	#adc-strain-picker input {
+		flex: 1;
+		min-width: 0;
+		min-height: 44px;
+		font-size: 16px;
+	}
+
+	#adc-strain-picker .adc-picker-search:focus-within {
+		outline: 2px solid var(--adc-accent);
+	}
+
+	#adc-calculator #adc-strain-picker input:focus-visible {
+		outline: none;
+	}
+
+	#adc-strain-picker input::-webkit-search-cancel-button {
+		display: none;
+	}
+
+	#adc-strain-picker input::placeholder {
+		color: currentColor;
+		opacity: .75;
+	}
+
+	#adc-strain-picker [role="status"],
+	#adc-strain-picker .adc-picker-group {
+		padding: .5rem 1rem;
+		font-size: .8125rem;
+	}
+
+	#adc-strain-picker .adc-picker-group {
+		font-weight: bold;
+		background: var(--adc-surface-alt);
+	}
+
+	#adc-strain-picker .adc-picker-list {
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-gutter: stable;
+		scrollbar-color: var(--adc-accent) var(--adc-surface-alt);
+	}
+
+	/* Touch browsers often hide the scrollbar until a swipe. */
+	@supports selector(::-webkit-scrollbar) {
+		@media (pointer: coarse) {
+			#adc-strain-picker .adc-picker-list {
+				scrollbar-color: auto;
+			}
+
+			.adc-picker-list::-webkit-scrollbar {
+				width: 10px;
+			}
+
+			.adc-picker-list::-webkit-scrollbar-thumb {
+				background: var(--adc-accent);
+				border-radius: 8px;
+			}
+		}
+	}
+
+	#adc-strain-picker .adc-picker-list button {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+		min-height: 46px;
+		padding: .625rem 1rem;
+		gap: .75rem;
+		text-align: left;
+		overflow-wrap: anywhere;
+		border-top: 1px solid var(--adc-surface-alt);
+	}
+
+	#adc-strain-picker .adc-picker-list span {
+		font-family: var(--adc-font-mono);
+		font-size: .8125rem;
+		font-weight: 600;
+		max-width: 40%;
+		flex: none;
+	}
+
+	#adc-strain-picker button:hover,
+	#adc-strain-picker button:focus-visible,
+	#adc-strain-picker [aria-current] {
+		background: var(--adc-surface-alt);
+	}
+
+	#adc-strain-picker [aria-current] {
+		box-shadow: inset 4px 0 var(--adc-accent);
+		font-weight: bold;
+	}
+
+	#adc-calculator #adc-strain-trigger:focus-visible,
+	#adc-calculator #adc-strain-picker button:focus-visible {
+		outline: 2px solid var(--adc-accent);
+		outline-offset: -2px;
+	}
+
 	#adc-calculator .adc-potency-display,
 	#adc-calculator .adc-edible-info {
 		background: var(--adc-surface-alt);

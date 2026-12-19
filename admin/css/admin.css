@@ -1595,3 +1595,45 @@
 		border-color: #eea236 !important;
 		color: #fff !important;
 	}
+
+#adc-qr-strain-picker {
+	width: min(28rem, 88vw);
+	max-height: 85vh;
+	max-height: 85dvh;
+	border: 1px solid #c3c4c7;
+	border-radius: 8px;
+}
+
+#adc-qr-strain-picker[open] {
+	display: flex;
+	flex-direction: column;
+}
+
+#adc-qr-strain-picker::backdrop {
+	background: rgb(10 18 36 / 56%);
+}
+
+#adc-qr-strain-picker h2 {
+	margin-top: 0;
+}
+
+#adc-qr-strain-picker .adc-qr-list {
+	margin-top: .5rem;
+	overscroll-behavior: contain;
+	scrollbar-gutter: stable;
+}
+
+#adc-qr-strain-picker .adc-qr-item {
+	align-items: center;
+	gap: .5rem;
+	min-height: 44px;
+	box-sizing: border-box;
+	overflow-wrap: anywhere;
+}
+
+#adc-qr-strain-summary {
+	max-height: 8rem;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	margin-top: .5rem;
+}

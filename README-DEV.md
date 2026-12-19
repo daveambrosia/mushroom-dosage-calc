@@ -6,7 +6,7 @@ The updater requires authenticated key provisioning. Run
 
 ## Setup
 
-This guide covers plugin 2.26.5 and database schema 2.1.0.
+This guide covers plugin 2.26.6 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3, Node.js 22.12 or later in the 22.x line, Composer 2 and npm.
@@ -191,6 +191,13 @@ The picker uses a `catalog:` prefix internally for catalog codes named
 `custom` or starting with `user-`, `scan-` or `shared-`. This keeps QR
 selections, defaults and shares separate from saved local products.
 Printed codes and the keys for existing local records stay unchanged.
+
+`adc-strain-picker.js` builds the calculator dialog from the current strain
+options each time it opens. Only catalog options carry a printed `data-code`.
+Selecting a row dispatches the existing select change event. Keep the native
+select available on browsers without modal dialog support. In browser tests,
+use `productPicker` for visibility and `chooseProduct` to exercise real choices.
+The admin QR generator keeps its batch checkboxes and restores them on cancel.
 
 ### Catalog writes and duplicates
 

@@ -1,5 +1,9 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.26.6 — 2026-12-19
+
+- Search strains by name or printed code in a scrollable popup on the calculator and in **Generate QR Codes**. The calculator highlights the current choice. The QR generator keeps selections across searches for batch printing.
+
 ## 2.26.5 — 2026-12-19
 
 - Redact submission storage failures, limit intake size, keep personal details out of new catalog notes and send reviewers a private queue link.

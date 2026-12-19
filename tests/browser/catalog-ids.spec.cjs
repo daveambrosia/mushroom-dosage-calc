@@ -1,4 +1,4 @@
-const { test, expect, restrictTraffic } = require('./fixture.cjs');
+const { test, expect, chooseProduct, restrictTraffic } = require('./fixture.cjs');
 
 // Earlier QR tests used QA-* codes. A catalog option could look selected
 // while the calculator was using a local product with the same ID.
@@ -27,12 +27,12 @@ for (const [kind, code, key] of [
         const select = page.locator(picker);
         const catalogId = await select.inputValue();
         expect(catalogId).not.toBe(code);
-        await select.selectOption(code);
+        await chooseProduct(page, kind, code);
         await expect(page.locator(info)).toContainText('321 mcg');
         await page.goto(baseURL + (kind === 'strain' ? '#mushrooms' : '#edibles'));
         await expect(select).toHaveValue(code);
         await expect(page.locator(info)).toContainText('321 mcg');
-        await select.selectOption(catalogId);
+        await chooseProduct(page, kind, catalogId);
         await page.reload();
         await checkCatalog(page);
         const share = await page.locator(results + ' [data-share]').first().getAttribute('data-share');
@@ -71,7 +71,7 @@ test('BUG-030 shortcode defaults use catalog entries and respect subsequent loca
     const edible = page.locator('#adc-edible-select');
     await expect(strain.locator('option:checked')).toHaveText('Reserved strain custom');
     await expect(page.locator('#adc-strain-potency')).toContainText(/7,?890 mcg/);
-    await strain.selectOption('custom');
+    await chooseProduct(page, 'strain', 'custom');
     await page.locator('#adc-tab-edibles').click();
     await expect(edible.locator('option:checked')).toContainText('Reserved edible user-456');
     await expect(page.locator('#adc-edible-info')).toContainText(/7,?890 mcg/);

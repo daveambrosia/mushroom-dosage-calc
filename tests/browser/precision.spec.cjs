@@ -1,4 +1,4 @@
-const { test, expect } = require('./fixture.cjs');
+const { test, expect, productPicker } = require('./fixture.cjs');
 
 for (const type of ['strain', 'edible']) {
     const edible = type === 'edible';
@@ -74,10 +74,10 @@ test('BUG-017 strain scan overrides the Edibles default and survives reload', as
     const url = new URL('/?pagename=edibles-default&d=t_s~n_Demo~pb_1000', baseURL);
     await page.goto(url.href);
     const picker = page.locator('#adc-strain-select');
-    await expect(picker).toBeVisible();
+    await expect(productPicker(page, 'strain')).toBeVisible();
     await expect(picker.locator('option:checked')).toHaveText('Demo');
     await page.reload();
-    await expect(picker).toBeVisible();
+    await expect(productPicker(page, 'strain')).toBeVisible();
     await expect(picker.locator('option:checked')).toHaveText('Demo');
 });
 

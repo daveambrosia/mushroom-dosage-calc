@@ -1,4 +1,4 @@
-const { test, expect, restrictTraffic } = require('./fixture.cjs');
+const { test, expect, chooseProduct, restrictTraffic } = require('./fixture.cjs');
 
 // Keep the OS clipboard and real share sheet untouched. Follow the exact link
 // copied by a real click in a different browser context.
@@ -36,7 +36,7 @@ for (const [type, item] of [['mushroom', 'strain'], ['edible', 'edible']]) {
     test('BUG-005 inline ' + item + ' values cannot be replaced by recipient state', async ({ page, browser, baseURL }) => {
         await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
         if (item === 'edible') await page.locator('#adc-tab-edibles').click();
-        await page.locator('#adc-' + item + '-select').selectOption('custom');
+        await chooseProduct(page, item, 'custom');
         const fields = page.locator('#adc-custom-' + item + '-wrapper');
         await fields.locator('[data-compound="psilocybin"]').fill('5000');
         if (item === 'edible') await fields.locator('[data-field="piecesPerPackage"]').fill('5');
@@ -65,7 +65,7 @@ for (const [type, item] of [['mushroom', 'strain'], ['edible', 'edible']]) {
         await page.goto(url.href);
         await page.locator('#adc-tab-' + type + 's').click();
         const id = 'QA-' + item.toUpperCase();
-        await page.locator('#adc-' + item + '-select').selectOption(id);
+        await chooseProduct(page, item, id);
         const link = await copyShare(page, type);
         expect(link.searchParams.has('private')).toBe(false);
         expect(link.searchParams.get('page_id')).toBe(url.searchParams.get('page_id'));

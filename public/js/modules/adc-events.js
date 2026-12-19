@@ -319,6 +319,7 @@
         elements.sensitivitySlider?.addEventListener('input', handleSensitivityChange);
         elements.sensitivityInput?.addEventListener('change', handleSensitivityChange);
         elements.sensitivityInput?.addEventListener('blur', handleSensitivityChange);
+        initStrainPicker();
         elements.strainSelect?.addEventListener('change', handleStrainChange);
         elements.edibleSelect?.addEventListener('change', handleEdibleChange);
         elements.mcgInput?.addEventListener('input', handleConverterMcg);

@@ -86,12 +86,12 @@
             return;
         }
         let html = '<option value="" disabled selected>Select a strain...</option>';
-        if (state.config.allowCustom) html += '<option value="custom">✏️ Custom (Enter Values)</option>';
+        if (state.config.allowCustom) html += '<option value="custom">Custom (Enter Values)</option>';
         if (state.strains.length > 0) {
             const grouped = groupBy(state.strains, s => s.category || 'uncategorized');
             for (const [cat, strains] of Object.entries(grouped)) {
                 html += `<optgroup label="${escapeHtml(formatCategoryLabel(cat))}">`;
-                strains.forEach(s => { html += `<option value="${escapeHtml(catalogProductId(s.shortCode))}">${escapeHtml(s.name)}</option>`; });
+                strains.forEach(s => { html += `<option value="${escapeHtml(catalogProductId(s.shortCode))}" data-code="${escapeHtml(s.shortCode)}">${escapeHtml(s.name)}</option>`; });
                 html += '</optgroup>';
             }
         }
@@ -122,6 +122,7 @@
                 }
             }
         }
+        updateStrainTrigger();
     }
 
     function populateEdibleSelect() {
@@ -198,6 +199,7 @@
     }
 
     function updateStrainPotency() {
+        updateStrainTrigger();
         updateCustomFeedback('strain', elements.strainSelect, elements.customStrainWrapper);
         if (!elements.strainPotency) return;
         const strain = getCurrentStrain();

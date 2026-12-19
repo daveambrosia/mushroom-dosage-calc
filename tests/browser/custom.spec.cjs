@@ -1,4 +1,4 @@
-const { test, expect } = require('./fixture.cjs');
+const { test, expect, chooseProduct } = require('./fixture.cjs');
 
 for (const type of ['strain', 'edible']) {
     const edible = type === 'edible';
@@ -7,7 +7,7 @@ for (const type of ['strain', 'edible']) {
     test(`BUG-003 incomplete custom ${type} clears results and explains the missing values`, async ({ page }) => {
         await expect(page.locator('#adc-weight')).toHaveValue(/\d/);
         if (edible) await page.getByRole('tab', { name: /Edibles/ }).click();
-        await page.locator(`#adc-${type}-select`).selectOption('custom');
+        await chooseProduct(page, type, 'custom');
         const wrapper = page.locator(`#adc-custom-${type}-wrapper`);
         const active = wrapper.getByLabel(/^Psilocybin/);
         const count = wrapper.getByLabel('Pieces/Package');

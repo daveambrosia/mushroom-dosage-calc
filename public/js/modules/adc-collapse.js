@@ -145,6 +145,7 @@
         Array.from(section.children).forEach(child => {
             // Skip the header row, collapse button, and collapse summary
             if (child === headerRow) return;
+            if (section.dataset.collapseMode === 'select-only' && child.matches('label, .adc-select')) return;
             if (child.classList && (child.classList.contains('adc-collapse-btn') || child.classList.contains('adc-collapse-summary'))) return;
             if (hidden) {
                 child.setAttribute('aria-hidden', 'true');
