@@ -690,6 +690,23 @@ function cacheElements() {
         });
     }
 
+    // Build each group off-DOM. WordPress scans inserted groups for emoji and
+    // would replace characters with images, losing them from option.text.
+    function addProductGroup(select, label, products) {
+        if (!products.length) return;
+        const group = document.createElement('optgroup');
+        group.label = label;
+        for (const [value, name, code] of products) {
+            const option = document.createElement('option');
+            option.className = 'wp-exclude-emoji';
+            option.value = value;
+            option.textContent = name;
+            if (code) option.dataset.code = code;
+            group.append(option);
+        }
+        select.append(group);
+    }
+
     function populateStrainSelect() {
         if (!elements.strainSelect) return;
         // Show loading state when data hasn't arrived yet
@@ -699,27 +716,16 @@ function cacheElements() {
         }
         let html = '<option value="" disabled selected>Select a strain...</option>';
         if (state.config.allowCustom) html += '<option value="custom">Custom (Enter Values)</option>';
-        if (state.strains.length > 0) {
-            const grouped = groupBy(state.strains, s => s.category || 'uncategorized');
-            for (const [cat, strains] of Object.entries(grouped)) {
-                html += `<optgroup label="${escapeHtml(formatCategoryLabel(cat))}">`;
-                strains.forEach(s => { html += `<option value="${escapeHtml(catalogProductId(s.shortCode))}" data-code="${escapeHtml(s.shortCode)}">${escapeHtml(s.name)}</option>`; });
-                html += '</optgroup>';
-            }
-        }
-        const scannedIds = Object.keys(state.scannedStrains);
-        if (scannedIds.length > 0) {
-            html += '<optgroup label="Scanned Strains (not verified by the church)">';
-            scannedIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.scannedStrains[id]))}</option>`; });
-            html += '</optgroup>';
-        }
-        const customIds = Object.keys(state.customStrains);
-        if (customIds.length > 0) {
-            html += '<optgroup label="My Strains">';
-            customIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(state.customStrains[id].name)}</option>`; });
-            html += '</optgroup>';
-        }
         elements.strainSelect.innerHTML = html;
+        const grouped = groupBy(state.strains, s => s.category || 'uncategorized');
+        for (const [cat, strains] of Object.entries(grouped)) {
+            addProductGroup(elements.strainSelect, formatCategoryLabel(cat),
+                strains.map(s => [catalogProductId(s.shortCode), s.name, s.shortCode]));
+        }
+        addProductGroup(elements.strainSelect, 'Scanned Strains (not verified by the church)',
+            Object.entries(state.scannedStrains).map(([id, item]) => [id, scannedLabel(item)]));
+        addProductGroup(elements.strainSelect, 'My Strains',
+            Object.entries(state.customStrains).map(([id, item]) => [id, item.name]));
         populateCustomInputs(elements.customStrainWrapper, state.customStrain);
         if (state.strainId) {
             // If custom is selected but values are empty, revert to no selection
@@ -749,30 +755,16 @@ function cacheElements() {
         if (state.edibles.length === 0 && Object.keys(state.scannedEdibles).length === 0 && Object.keys(state.customEdibles).length === 0) {
             html += '<option disabled>─ No preset edibles available ─</option>';
         }
-        if (state.edibles.length > 0) {
-            const grouped = groupBy(state.edibles, e => e.productType || 'other');
-            for (const [type, edibles] of Object.entries(grouped)) {
-                html += `<optgroup label="${escapeHtml(formatCategoryLabel(type))}">`;
-                edibles.forEach(e => {
-                    const brandStr = e.brand ? ` (${escapeHtml(e.brand)})` : '';
-                    html += `<option value="${escapeHtml(catalogProductId(e.shortCode))}" data-code="${escapeHtml(e.shortCode)}">${escapeHtml(e.name)}${brandStr}</option>`;
-                });
-                html += '</optgroup>';
-            }
-        }
-        const scannedIds = Object.keys(state.scannedEdibles);
-        if (scannedIds.length > 0) {
-            html += '<optgroup label="Scanned Edibles (not verified by the church)">';
-            scannedIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.scannedEdibles[id]))}</option>`; });
-            html += '</optgroup>';
-        }
-        const customIds = Object.keys(state.customEdibles);
-        if (customIds.length > 0) {
-            html += '<optgroup label="My Edibles">';
-            customIds.forEach(id => { html += `<option value="${escapeHtml(id)}">${escapeHtml(scannedLabel(state.customEdibles[id]))}</option>`; });
-            html += '</optgroup>';
-        }
         elements.edibleSelect.innerHTML = html;
+        const grouped = groupBy(state.edibles, e => e.productType || 'other');
+        for (const [type, edibles] of Object.entries(grouped)) {
+            addProductGroup(elements.edibleSelect, formatCategoryLabel(type),
+                edibles.map(e => [catalogProductId(e.shortCode), e.name + (e.brand ? ' (' + e.brand + ')' : ''), e.shortCode]));
+        }
+        addProductGroup(elements.edibleSelect, 'Scanned Edibles (not verified by the church)',
+            Object.entries(state.scannedEdibles).map(([id, item]) => [id, scannedLabel(item)]));
+        addProductGroup(elements.edibleSelect, 'My Edibles',
+            Object.entries(state.customEdibles).map(([id, item]) => [id, scannedLabel(item)]));
         populateCustomInputs(elements.customEdibleWrapper, state.customEdible);
         if (state.edibleId) {
             // If custom is selected but values are empty, revert to no selection
@@ -1147,12 +1139,19 @@ function cacheElements() {
         label.htmlFor = trigger.id;
         trigger.setAttribute('aria-labelledby', label.id + ' ' + trigger.id);
         select.hidden = true;
+        // Update a persistent text node so the emoji observer never receives
+        // a newly inserted text node as a separate parse target.
+        const current = document.createElement('bdi');
+        current.className = 'wp-exclude-emoji';
+        const currentText = document.createTextNode('');
+        current.append(currentText);
+        trigger.append(current);
         select.after(trigger);
 
         function updateTrigger() {
             const option = select.selectedOptions[0] || select.options[0];
             const code = option.dataset.code;
-            trigger.textContent = option.text + (code ? ' · ' + code : '');
+            currentText.data = option.text + (code ? ' · ' + code : '');
             trigger.disabled = isLoading();
         }
         updateTrigger();
@@ -1198,7 +1197,10 @@ function cacheElements() {
                 const row = document.createElement('button');
                 row.type = 'button';
                 row.value = option.value;
-                row.textContent = option.text;
+                const name = document.createElement('bdi');
+                name.className = 'wp-exclude-emoji';
+                name.textContent = option.text;
+                row.append(name);
                 if (heading) row.setAttribute('aria-describedby', heading.id);
                 if (option.selected) row.setAttribute('aria-current', 'true');
                 if (code) {

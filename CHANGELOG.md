@@ -3,6 +3,7 @@
 ## 2.27.1 — 2026-12-30
 
 - Preserve literal percent sequences such as `%20` in product names through catalog registration, duplicate checks and admin edits. Keep punctuation, emoji and literal entity text intact.
+- Keep emoji searchable in both product pickers when WordPress replaces emoji with images elsewhere on a page.
 
 ## 2.27.0 — 2026-12-30
 

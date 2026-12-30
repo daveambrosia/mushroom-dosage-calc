@@ -17,12 +17,19 @@
         label.htmlFor = trigger.id;
         trigger.setAttribute('aria-labelledby', label.id + ' ' + trigger.id);
         select.hidden = true;
+        // Update a persistent text node so the emoji observer never receives
+        // a newly inserted text node as a separate parse target.
+        const current = document.createElement('bdi');
+        current.className = 'wp-exclude-emoji';
+        const currentText = document.createTextNode('');
+        current.append(currentText);
+        trigger.append(current);
         select.after(trigger);
 
         function updateTrigger() {
             const option = select.selectedOptions[0] || select.options[0];
             const code = option.dataset.code;
-            trigger.textContent = option.text + (code ? ' · ' + code : '');
+            currentText.data = option.text + (code ? ' · ' + code : '');
             trigger.disabled = isLoading();
         }
         updateTrigger();
@@ -68,7 +75,10 @@
                 const row = document.createElement('button');
                 row.type = 'button';
                 row.value = option.value;
-                row.textContent = option.text;
+                const name = document.createElement('bdi');
+                name.className = 'wp-exclude-emoji';
+                name.textContent = option.text;
+                row.append(name);
                 if (heading) row.setAttribute('aria-describedby', heading.id);
                 if (option.selected) row.setAttribute('aria-current', 'true');
                 if (code) {
