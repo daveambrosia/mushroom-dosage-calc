@@ -363,7 +363,7 @@ class ADC_Edibles {
 	private static function sanitize( $data ) {
 		$sanitized = array(
 			'short_code'         => sanitize_text_field( $data['short_code'] ),
-			'name'               => sanitize_text_field( $data['name'] ),
+			'name'               => ADC_Catalog_Guard::sanitize_product_name( $data['name'] ),
 			'brand'              => sanitize_text_field( $data['brand'] ),
 			'product_type'       => sanitize_title( $data['product_type'] ),
 			'batch_number'       => sanitize_text_field( $data['batch_number'] ),

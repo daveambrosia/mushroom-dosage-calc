@@ -83,13 +83,28 @@ final class ADC_Catalog_Guard {
 	}
 
 	/**
+	 * Sanitize a plain product name without interpreting literal percent escapes.
+	 *
+	 * @param mixed $value Unslashed name.
+	 * @return string
+	 */
+	public static function sanitize_product_name( $value ) {
+		if ( ! is_scalar( $value ) ) {
+			return '';
+		}
+		// Protect every percent (including an existing %~) from URL stripping.
+		$text = sanitize_text_field( str_replace( '%', '%~', (string) $value ) );
+		return str_replace( '%~', '%', (string) preg_replace( '/\p{Cc}/u', '', $text ) );
+	}
+
+	/**
 	 * Normalize spacing and case without changing the stored label.
 	 *
 	 * @param mixed $value Label supplied by a form or read from the database.
 	 * @return string
 	 */
 	public static function label( $value ) {
-		$text = trim( (string) preg_replace( '/[\p{Z}\s]+/u', ' ', sanitize_text_field( $value ?? '' ) ) );
+		$text = trim( (string) preg_replace( '/[\p{Z}\s]+/u', ' ', self::sanitize_product_name( $value ) ) );
 		return function_exists( 'mb_strtolower' ) ? mb_strtolower( $text, 'UTF-8' ) : strtolower( $text );
 	}
 

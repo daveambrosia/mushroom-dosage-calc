@@ -378,7 +378,7 @@ class ADC_Strains {
 	private static function sanitize( $data ) {
 		return array(
 			'short_code'      => sanitize_text_field( $data['short_code'] ),
-			'name'            => sanitize_text_field( $data['name'] ),
+			'name'            => ADC_Catalog_Guard::sanitize_product_name( $data['name'] ),
 			'batch_number'    => sanitize_text_field( $data['batch_number'] ),
 			'category'        => sanitize_key( $data['category'] ),
 			'psilocybin'      => absint( $data['psilocybin'] ),

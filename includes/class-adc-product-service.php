@@ -124,8 +124,11 @@ final class ADC_Product_Service {
 				if ( ! preg_match( '/^[a-z0-9_-]+$/D', $value ) ) {
 					return $error;
 				}
-			} elseif ( sanitize_text_field( $value ) !== trim( (string) preg_replace( '/[\r\n\t ]+/', ' ', $value ) ) ) {
-				return $error;
+			} else {
+				$clean = 'name' === $field ? ADC_Catalog_Guard::sanitize_product_name( $value ) : sanitize_text_field( $value );
+				if ( trim( (string) preg_replace( '/[\r\n\t ]+/', ' ', $value ) ) !== $clean ) {
+					return $error;
+				}
 			}
 		}
 		foreach ( array_intersect_key( $data, array_flip( $amounts ) ) as $value ) {

@@ -6,7 +6,7 @@ The updater requires authenticated key provisioning. Run
 
 ## Setup
 
-This guide covers plugin 2.27.0 and database schema 2.1.0.
+This guide covers plugin 2.27.1 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3, Node.js 22.12 or later in the 22.x line, Composer 2 and npm.

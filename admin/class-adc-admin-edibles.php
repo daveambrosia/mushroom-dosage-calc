@@ -85,7 +85,7 @@ class ADC_Admin_Edibles {
 							$pkg_total     = $mcg_per_piece * $pieces;
 							?>
 							<tr>
-								<td data-label="Name"><strong><?php echo esc_html( $edible['name'] ); ?></strong></td>
+								<td data-label="Name"><strong><?php echo esc_html( str_replace( '&', '&amp;', $edible['name'] ) ); ?></strong></td>
 								<?php ADC_Admin_Code_Usage::render_cell( $edible ); ?>
 								<td data-label="Brand"><span class="adc-mobile-label">Brand: </span><?php echo esc_html( $edible['brand'] ?: '-' ); ?></td>
 								<td data-label="Type"><span class="adc-mobile-label">Type: </span><?php echo esc_html( ucfirst( $edible['product_type'] ) ); ?></td>
@@ -101,7 +101,7 @@ class ADC_Admin_Edibles {
 								</td>
 								<td data-label="Actions" class="adc-actions-cell">
 									<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-add-edible&id=' . intval( $edible['id'] ) ) ); ?>" class="button button-small">Edit</a>
-									<a href="#" class="button button-small adc-delete-edible adc-btn-delete" data-id="<?php echo esc_attr( $edible['id'] ); ?>" data-name="<?php echo esc_attr( $edible['name'] ); ?>">Delete</a>
+									<a href="#" class="button button-small adc-delete-edible adc-btn-delete" data-id="<?php echo esc_attr( $edible['id'] ); ?>" data-name="<?php echo esc_attr( str_replace( '&', '&amp;', $edible['name'] ) ); ?>">Delete</a>
 								</td>
 							</tr>
 						<?php endforeach; ?>
@@ -132,7 +132,8 @@ class ADC_Admin_Edibles {
 			}
 
 			$data = array(
-				'name'               => isset( $_POST['name'] ) ? sanitize_text_field( wp_unslash( $_POST['name'] ) ) : '',
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_product_name handles literal percent sequences.
+				'name'               => isset( $_POST['name'] ) ? ADC_Catalog_Guard::sanitize_product_name( wp_unslash( $_POST['name'] ) ) : '',
 				'short_code'         => isset( $_POST['short_code'] ) ? sanitize_text_field( wp_unslash( $_POST['short_code'] ) ) : '',
 				'brand'              => isset( $_POST['brand'] ) ? sanitize_text_field( wp_unslash( $_POST['brand'] ) ) : '',
 				'product_type'       => isset( $_POST['product_type'] ) ? sanitize_key( wp_unslash( $_POST['product_type'] ) ) : '',
@@ -182,7 +183,7 @@ class ADC_Admin_Edibles {
 				<table class="form-table">
 					<tr>
 						<th><label for="name">Name <span class="required">*</span></label></th>
-						<td><input type="text" id="name" name="name" class="regular-text" value="<?php echo esc_attr( $edible['name'] ?? '' ); ?>" required></td>
+						<td><input type="text" id="name" name="name" class="regular-text" value="<?php echo esc_attr( str_replace( '&', '&amp;', $edible['name'] ?? '' ) ); ?>" required></td>
 					</tr>
 					<tr>
 						<th><label for="short_code">Short Code</label></th>

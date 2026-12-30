@@ -82,7 +82,7 @@ class ADC_Admin_Strains {
 							$total = intval( $strain['psilocybin'] ) + intval( $strain['psilocin'] );
 							?>
 							<tr>
-								<td data-label="Name"><strong><?php echo esc_html( $strain['name'] ); ?></strong></td>
+								<td data-label="Name"><strong><?php echo esc_html( str_replace( '&', '&amp;', $strain['name'] ) ); ?></strong></td>
 								<?php ADC_Admin_Code_Usage::render_cell( $strain ); ?>
 								<td data-label="Category"><span class="adc-mobile-label">Category: </span><?php echo esc_html( $strain['category'] ); ?></td>
 								<td data-label="Psilocybin"><span class="adc-mobile-label">Psilocybin: </span><?php echo number_format( $strain['psilocybin'] ); ?></td>
@@ -97,7 +97,7 @@ class ADC_Admin_Strains {
 								</td>
 								<td data-label="Actions" class="adc-actions-cell">
 									<a href="<?php echo esc_url( admin_url( 'admin.php?page=dosage-calculator-add-strain&id=' . intval( $strain['id'] ) ) ); ?>" class="button button-small">Edit</a>
-									<a href="#" class="button button-small adc-delete-strain adc-btn-delete" data-id="<?php echo esc_attr( $strain['id'] ); ?>" data-name="<?php echo esc_attr( $strain['name'] ); ?>">Delete</a>
+									<a href="#" class="button button-small adc-delete-strain adc-btn-delete" data-id="<?php echo esc_attr( $strain['id'] ); ?>" data-name="<?php echo esc_attr( str_replace( '&', '&amp;', $strain['name'] ) ); ?>">Delete</a>
 								</td>
 							</tr>
 						<?php endforeach; ?>
@@ -128,7 +128,8 @@ class ADC_Admin_Strains {
 			}
 
 			$data = array(
-				'name'          => isset( $_POST['name'] ) ? sanitize_text_field( wp_unslash( $_POST['name'] ) ) : '',
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_product_name handles literal percent sequences.
+				'name'          => isset( $_POST['name'] ) ? ADC_Catalog_Guard::sanitize_product_name( wp_unslash( $_POST['name'] ) ) : '',
 				'short_code'    => isset( $_POST['short_code'] ) ? sanitize_text_field( wp_unslash( $_POST['short_code'] ) ) : '',
 				'batch_number'  => isset( $_POST['batch_number'] ) ? sanitize_text_field( wp_unslash( $_POST['batch_number'] ) ) : '',
 				'category'      => isset( $_POST['category'] ) ? sanitize_key( wp_unslash( $_POST['category'] ) ) : '',
@@ -180,7 +181,7 @@ class ADC_Admin_Strains {
 				<table class="form-table">
 					<tr>
 						<th><label for="name">Name <span class="required">*</span></label></th>
-						<td><input type="text" id="name" name="name" class="regular-text" value="<?php echo esc_attr( $strain['name'] ?? '' ); ?>" required></td>
+						<td><input type="text" id="name" name="name" class="regular-text" value="<?php echo esc_attr( str_replace( '&', '&amp;', $strain['name'] ?? '' ) ); ?>" required></td>
 					</tr>
 					<tr>
 						<th><label for="short_code">Short Code</label></th>

@@ -1,5 +1,9 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.27.1 — 2026-12-30
+
+- Preserve literal percent sequences such as `%20` in product names through catalog registration, duplicate checks and admin edits. Keep punctuation, emoji and literal entity text intact.
+
 ## 2.27.0 — 2026-12-30
 
 - Use psilocybin plus 1.4 times psilocin for calculator results and conversions. Expose equivalent values separately in the REST catalog and preserve raw totals and potency filters.

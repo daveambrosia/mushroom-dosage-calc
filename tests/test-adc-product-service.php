@@ -100,6 +100,32 @@ class Test_ADC_Product_Service extends WP_UnitTestCase {
 		}
 	}
 
+	/** A plain percent passed older tests because only a following hex pair triggers URL stripping. */
+	public function test_literal_product_names_round_trip(): void {
+		$this->page();
+		$name = "Orchard 🍄 👩🏽‍🍳 :.,?'\"\\*&%#@!() &copy; %20 %ab %~20";
+		foreach ( array(
+			'strain' => ADC_Strains::class,
+			'edible' => ADC_Edibles::class,
+		) as $type => $model ) {
+			$data = array( 'name' => $name ) + self::SAMPLE;
+			if ( 'edible' === $type ) {
+				$data['pieces_per_package'] = 3;
+			}
+			$plan = ADC_Product_Service::preflight( $type, $data );
+			$this->assertIsArray( $plan );
+			$this->assertSame( 'create', $plan['action'] );
+			$saved = ADC_Product_Service::register( $type, $data, $plan );
+			$this->assertIsArray( $saved );
+			$row = $model::get_by_code( $saved['code'] );
+			$this->assertSame( $name, $row['name'] );
+			$this->assertSame( $name, $model::format_for_api( $row )['name'] );
+			$this->assertSame( $saved, ADC_Product_Service::preflight( $type, $data ) );
+			$data['name'] = str_replace( array( '%20', '%ab' ), '', $name );
+			$this->assertSame( $plan, ADC_Product_Service::preflight( $type, $data ) );
+		}
+	}
+
 	/** A wrong type or silently clipped field must never reach a writer. */
 	public function test_bad_input_is_rejected(): void {
 		$this->page();
@@ -114,6 +140,8 @@ class Test_ADC_Product_Service extends WP_UnitTestCase {
 				'psilocin'   => 0,
 			),
 			array( 'name' => str_repeat( 'a', 256 ) ),
+			array( 'name' => '<b>%20</b>' ),
+			array( 'name' => "A\x01B" ),
 			array( 'category' => 'invalid category' ),
 		) as $invalid ) {
 			$this->assertWPError( ADC_Product_Service::preflight( 'strain', $invalid + self::SAMPLE ) );
