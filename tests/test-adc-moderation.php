@@ -179,7 +179,7 @@ class Test_ADC_Moderation extends WP_UnitTestCase {
 		$this->assertSame( array(), $this->products( $type ) );
 		$this->assertWPError( $result );
 		$this->assertSame( $version, (int) get_option( $model::CACHE_VERSION_KEY, 1 ) );
-		$this->assertSame( $public, get_transient( "adc_rest_{$key}_all_{$version}" ) );
+		$this->assertSame( $public, get_transient( "adc_rest_{$key}_all_" . ADC_VERSION . "_{$version}" ) );
 
 		$product = ADC_Submissions::approve( $id, '<b>Approved</b>' );
 		$this->assertIsInt( $product );

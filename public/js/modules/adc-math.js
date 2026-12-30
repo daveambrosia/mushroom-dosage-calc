@@ -23,13 +23,11 @@
         };
     }
     
-    function formatGrams(g) {
-        if (g < 0.01) return '< 0.01g';
-        if (g < 0.1) return g.toFixed(3) + 'g';
-        if (g < 10) return g.toFixed(2) + 'g';
-        return Math.round(g) + 'g';
-    }
-    
+    // Keep the decimal point suitable for the converter's number input.
+    const gramDisplay = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 2 });
+    const displayGrams = grams => gramDisplay.format(grams > 0 ? Math.max(0.01, grams) : 0);
+    const formatGrams = grams => displayGrams(grams) + 'g';
+
     /**
      * Singular form of a plural unit name: gummies -> gummy, capsules ->
      * capsule, pieces -> piece. Naive s-stripping produced "gummie".
@@ -111,7 +109,7 @@
             product = { ...data };
             for (const key of COMPOUNDS) product[key] = Math.round((data[key] || 0) / pieces);
         }
-        const total = getTotalPsilocybin(product);
+        const total = equivalentTenths(product);
         if (!Number.isSafeInteger(total)) {
             return { product: null, error: 'The combined Psilocybin and Psilocin amount is too large.' };
         }
@@ -199,9 +197,30 @@
         return null;
     }
 
-    const getTotalPsilocybin = (p) => (p.psilocybin || 0) + (p.psilocin || 0);
+    // Raw compounds stay in whole mcg. Work in tenths until the final
+    // division so an exact whole equivalent never drifts across a ceiling.
+    const equivalentTenths = p => (p.psilocybin || 0) * 10 + (p.psilocin || 0) * 14;
+    const getTotalPsilocybin = p => equivalentTenths(p) / 10;
+    const formatEquivalent = p => getTotalPsilocybin(p).toLocaleString();
     const calculateMushroomDose = (mcg, strain) => { const t = getTotalPsilocybin(strain); return t > 0 ? mcg / t : 0; };
     const calculateEdibleDose = (mcg, edible) => { const t = getTotalPsilocybin(edible); return t > 0 ? mcg / t : 0; };
+
+    // Round converter output once, using the entered decimal and integer
+    // tenths. Binary multiplication can turn e.g. 2.3 × 5 into 11.49999…
+    function converterMicrograms(value, strain) {
+        const grams = Number(value);
+        if (value === '' || grams < 0 || !Number.isFinite(grams)) return '';
+        if (grams === 0) return '0';
+        // Normalize exponential notation and bound the work for long inputs.
+        const decimal = value.length > 400 || /e/i.test(value) ? String(grams) : value;
+        const [digits, exponent = 0] = decimal.split('e');
+        const [whole, fraction = ''] = digits.split('.');
+        const numerator = BigInt(whole + fraction) * BigInt(equivalentTenths(strain));
+        const places = fraction.length + 1 - Number(exponent);
+        if (places <= 0) return String(numerator * 10n ** BigInt(-places));
+        const divisor = 10n ** BigInt(places);
+        return String((numerator + divisor / 2n) / divisor);
+    }
 
     function getCompoundBreakdown(product, amountMin, amountMax) {
         const compounds = COMPOUNDS;

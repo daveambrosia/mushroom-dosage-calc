@@ -24,8 +24,7 @@ For educational and spiritual purposes only.
 
 ## What it does
 
-- Mushroom dosing in grams from per-strain potency (psilocybin plus psilocin, in
-  micrograms per gram).
+- Mushroom dosing in grams from the strain’s psilocybin equivalent in micrograms per gram.
 - Edible dosing in product-specific units: gummies, capsules, packets, bars, cups,
   droppers, rounded to eighths of a unit.
 - Five experience levels from microdose to breakthrough, adjusted for tolerance (days
@@ -56,8 +55,13 @@ level, then adjusted for tolerance and personal sensitivity:
 mcg_needed = mcg_per_lb x weight_lbs x tolerance_multiplier x sensitivity_multiplier
 ```
 
-- Mushrooms: `grams = mcg_needed / (psilocybin + psilocin per gram)`.
-- Edibles: `units = mcg_needed / (psilocybin + psilocin per piece)`, rounded to eighths.
+The calculator uses `psilocybin + 1.4 × psilocin` as its psilocybin equivalent.
+It keeps the measured compound values in the breakdown.
+
+- For mushrooms, divide the target by the equivalent per gram. The display
+  rounds positive weights to hundredths of a gram with a minimum of 0.01 g.
+- For edibles, divide the target by the equivalent per piece. The display
+  rounds to eighths and marks amounts below one eighth. Package counts stay whole.
 
 Tolerance ramps from 100% at 28 or more days since the last dose up to 200% at one day.
 Psilocybin and psilocin drive the calculation; norpsilocin, baeocystin, norbaeocystin,

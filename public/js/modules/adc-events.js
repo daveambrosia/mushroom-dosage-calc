@@ -238,22 +238,21 @@
         if (!elements.mcgInput || !elements.gramsInput) return;
         const strain = getCurrentStrain();
         if (!strain) return;
-        const total = getTotalPsilocybin(strain);
-        const mcgVal = parseFloat(elements.mcgInput.value) || 0;
-        const gramsVal = mcgVal / total;
-        elements.gramsInput.value = gramsVal > 0 ? gramsVal.toFixed(3) : '';
-        updateConverterBreakdown(gramsVal);
+        state.converterSource = 'mcg';
+        const value = elements.mcgInput.value;
+        const grams = calculateMushroomDose(Number(value), strain);
+        elements.gramsInput.value = value === '' || Number(value) < 0 ? '' : displayGrams(grams);
+        updateConverterBreakdown(grams);
     }
 
     function handleConverterGrams() {
         if (!elements.mcgInput || !elements.gramsInput) return;
         const strain = getCurrentStrain();
         if (!strain) return;
-        const total = getTotalPsilocybin(strain);
-        const gramsVal = parseFloat(elements.gramsInput.value) || 0;
-        const mcgVal = gramsVal * total;
-        elements.mcgInput.value = mcgVal > 0 ? Math.round(mcgVal) : '';
-        updateConverterBreakdown(gramsVal);
+        state.converterSource = 'grams';
+        const value = elements.gramsInput.value;
+        elements.mcgInput.value = converterMicrograms(value, strain);
+        updateConverterBreakdown(Number(value));
     }
 
     function updateConverterBreakdown(grams) {

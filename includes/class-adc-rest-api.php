@@ -469,7 +469,7 @@ class ADC_REST_API {
 		}
 
 		// A read begun before deactivation can finish writing after the transient sweep.
-		return $prefix . 'all_' . (int) get_option( $version_key, 1 );
+		return $prefix . 'all_' . ADC_VERSION . '_' . (int) get_option( $version_key, 1 );
 	}
 
 	// =========== PUBLIC ENDPOINTS ===========

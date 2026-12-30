@@ -18,6 +18,7 @@
 
 	const state = {
 		activeTab: 'mushrooms',
+		converterSource: 'mcg',
 		weightLbs: 150,
 		displayUnit: 'lbs',
 		daysSinceLastDose: 28,

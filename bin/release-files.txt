@@ -31,6 +31,7 @@ includes/class-adc-edibles.php
 includes/class-adc-github-updater.php
 includes/class-adc-http-cache.php
 includes/class-adc-maker-qr-shortcode.php
+includes/class-adc-product-service.php
 includes/class-adc-qr-failure-log.php
 includes/class-adc-qr-handler.php
 includes/class-adc-qr-scan.php

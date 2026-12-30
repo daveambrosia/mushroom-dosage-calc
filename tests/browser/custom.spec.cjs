@@ -41,7 +41,7 @@ for (const type of ['strain', 'edible']) {
             await invalid(/piece/i);
         } else {
             await page.getByLabel('Micrograms', { exact: true }).fill('1000');
-            await expect(page.locator('#adc-grams-input')).toHaveValue('0.100');
+            await expect(page.locator('#adc-grams-input')).toHaveValue('0.1');
             await expect(page.locator('#adc-converter-breakdown')).toContainText('Psilocybin');
             await active.clear();
             await invalid(/psilocybin|psilocin/i);
@@ -97,3 +97,22 @@ for (const type of ['strain', 'edible']) {
         ]);
     });
 }
+
+test('the converter keeps the last input through edits and rounds only its output', async ({ page }) => {
+    await chooseProduct(page, 'strain', 'custom');
+    const wrapper = page.locator('#adc-custom-strain-wrapper');
+    const amount = wrapper.getByLabel(/^Psilocybin/);
+    await amount.fill('100');
+    await wrapper.getByLabel(/^Psilocin/).fill('1');
+    await expect(page.locator('#adc-converter-strain')).toContainText('101.4 mcg/g');
+    const mcg = page.locator('#adc-mcg-input');
+    const grams = page.locator('#adc-grams-input');
+    await mcg.fill('1');
+    await expect(grams).toHaveValue('0.01');
+    await grams.fill('1.005');
+    await amount.fill('200');
+    await expect(grams).toHaveValue('1.005');
+    await expect(mcg).toHaveValue('202');
+    await mcg.fill('0');
+    await expect(grams).toHaveValue('0');
+});

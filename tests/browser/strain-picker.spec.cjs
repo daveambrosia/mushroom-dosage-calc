@@ -91,7 +91,7 @@ test('edible popup scrolls, searches duplicate names, brands and codes and keeps
     await expect(trigger).toBeFocused();
     await expect(trigger).toContainText('BAR-124');
     await expect(select).toHaveValue('BAR-124');
-    await expect(results.locator('.perceivable .adc-dosage')).toHaveText('1 gummy – 5 gummies');
+    await expect(results.locator('.perceivable .adc-dosage')).toHaveText('1 gummy – 4⅞ gummies');
 
     const before = [page.url(), await preferences(), await results.innerHTML()];
     await trigger.click();
@@ -121,13 +121,13 @@ test('edible popup scrolls, searches duplicate names, brands and codes and keeps
     await expect(rows).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(select).toHaveValue('BAR-123');
-    await expect(page.locator('#adc-edible-info .total')).toContainText(/1,?000 mcg/);
-    await expect(results.locator('.perceivable .adc-dosage')).toHaveText('2 gummies – 10 gummies');
+    await expect(page.locator('#adc-edible-info .total')).toContainText(/1,?040 mcg/);
+    await expect(results.locator('.perceivable .adc-dosage')).toHaveText('1⅞ gummies – 9⅝ gummies');
     expect(requests).toEqual([]);
     await page.reload();
     await expect(trigger).toContainText('Twin Berry (South) · BAR-123');
     await expect(select).toHaveValue('BAR-123');
-    await expect(results.locator('.perceivable .adc-dosage')).toHaveText('2 gummies – 10 gummies');
+    await expect(results.locator('.perceivable .adc-dosage')).toHaveText('1⅞ gummies – 9⅝ gummies');
 });
 
 test('saved edible edits keep package totals, local labels and collapsed controls in sync', async ({ page }) => {
@@ -182,6 +182,6 @@ test('native product selects remain usable without modal dialogs', async ({ page
         await expect(select).toBeVisible();
         await expect(productPicker(page, kind)).toHaveCount(0);
         await select.selectOption('QA-' + kind.toUpperCase());
-        await expect(page.locator(kind === 'strain' ? '#adc-strain-potency' : '#adc-edible-info')).toContainText(/4,?500 mcg/);
+        await expect(page.locator(kind === 'strain' ? '#adc-strain-potency' : '#adc-edible-info')).toContainText(/4,?700 mcg/);
     }
 });

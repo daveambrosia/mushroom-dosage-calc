@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import equivalents from '../fixtures/equivalents.json';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -13,7 +14,7 @@ const src = [
 	'const state = { unitMap: {}, edibleId: null, strainId: null };',
 	fs.readFileSync(path.join(MODULES, 'adc-math.js'), 'utf8'),
 	`return { getToleranceMultiplier, formatPieces, formatGrams,
-		getTotalPsilocybin, calculateMushroomDose, calculateEdibleDose,
+		getTotalPsilocybin, validateCustomProduct, calculateMushroomDose, calculateEdibleDose,
 		EXPERIENCE_LEVELS, escapeHtml, clamp, singularizeUnit };`
 ].join('\n');
 // eslint-disable-next-line no-new-func
@@ -49,11 +50,11 @@ describe('getToleranceMultiplier', () => {
 });
 
 describe('dose math', () => {
-	it('mushroom dose = target mcg / (psilocybin + psilocin) per gram', () => {
+	it('mushroom dose = target mcg / equivalent per gram', () => {
 		// 150 lb at Intense minimum (50 mcg/lb) = 7500 mcg target.
-		// 6200 psilocybin + 800 psilocin = 7000 mcg/g -> 1.0714... g
+		// 6200 psilocybin + 800 × 1.4 = 7320 mcg/g
 		const strain = { psilocybin: 6200, psilocin: 800 };
-		expect(M.calculateMushroomDose(7500, strain)).toBeCloseTo(7500 / 7000, 10);
+		expect(M.calculateMushroomDose(7500, strain)).toBeCloseTo(7500 / 7320, 10);
 	});
 	it('guards divide-by-zero: zero-potency product yields 0, not Infinity', () => {
 		expect(M.calculateMushroomDose(7500, { psilocybin: 0, psilocin: 0 })).toBe(0);
@@ -63,8 +64,39 @@ describe('dose math', () => {
 		// 5000 mcg/piece: 7500 mcg target -> 1.5 pieces
 		expect(M.calculateEdibleDose(7500, { psilocybin: 5000 })).toBeCloseTo(1.5, 10);
 	});
-	it('getTotalPsilocybin sums only psilocybin and psilocin', () => {
-		expect(M.getTotalPsilocybin({ psilocybin: 6000, psilocin: 500, baeocystin: 999 })).toBe(6500);
+	it.each(equivalents)('weights %s and %s without ceiling drift', (psilocybin, psilocin, expected, whole) => {
+		const raw = { psilocybin, psilocin, baeocystin: 999 };
+		expect(M.getTotalPsilocybin(raw)).toBe(Number(expected));
+		expect(Math.ceil(M.getTotalPsilocybin(raw))).toBe(whole);
+	});
+	it('rounds package readings independently and never divides a saved piece twice', () => {
+		const data = { psilocybin: 301, psilocin: 2, piecesPerPackage: 3 };
+		const { product } = M.validateCustomProduct(data, 'package');
+		expect(product).toEqual({
+			psilocybin: 100, psilocin: 1, piecesPerPackage: 3,
+			norpsilocin: 0, baeocystin: 0, norbaeocystin: 0, aeruginascin: 0
+		});
+		expect(M.validateCustomProduct(product, 'piece').product).toEqual(product);
+		expect(M.calculateEdibleDose(507, product)).toBe(5);
+		expect(data.psilocybin).toBe(301);
+		expect(M.validateCustomProduct({ ...product, psilocin: 0.1 }, 'piece').product).toBeNull();
+	});
+});
+
+describe('converter', () => {
+	const convert = new Function('grams', 'strain', [
+		fs.readFileSync(path.join(MODULES, 'adc-constants.js'), 'utf8'),
+		'const state = { strainId: "user-1", customStrains: { "user-1": strain } };',
+		'const elements = { mcgInput: {}, gramsInput: { value: grams } };',
+		fs.readFileSync(path.join(MODULES, 'adc-math.js'), 'utf8'),
+		fs.readFileSync(path.join(MODULES, 'adc-events.js'), 'utf8'),
+		'handleConverterGrams(); return Number(elements.mcgInput.value);'
+	].join('\n'));
+	it('rounds true half-mcg ties up without moving adjacent results', () => {
+		expect(convert('2.3', { psilocybin: 5 })).toBe(12);
+		expect(convert('2.2999999999999998', { psilocybin: 5 })).toBe(11);
+		expect(convert('2.5', { psilocin: 1 })).toBe(4);
+		expect(convert('2.5e-2', { psilocybin: 100 })).toBe(3);
 	});
 });
 
@@ -78,6 +110,7 @@ describe('formatPieces (eighth-based rounding)', () => {
 	it('rounds to the nearest eighth', () => {
 		expect(M.formatPieces(0.24)).toBe('¼ piece');
 		expect(M.formatPieces(1.06)).toBe('1 piece');
+		expect(M.formatPieces(1.0625)).toBe('1⅛ pieces');
 		expect(M.formatPieces(1.07)).toBe('1⅛ pieces');
 	});
 	it('reports below one eighth explicitly', () => {
@@ -98,14 +131,12 @@ describe('formatPieces (eighth-based rounding)', () => {
 	});
 });
 
-describe('formatGrams (precision by magnitude)', () => {
-	it('uses the documented display bands', () => {
-		expect(M.formatGrams(0.005)).toBe('< 0.01g');
-		expect(M.formatGrams(0.0523)).toBe('0.052g');
-		expect(M.formatGrams(0.15)).toBe('0.15g');
-		expect(M.formatGrams(1.12)).toBe('1.12g');
-		expect(M.formatGrams(1.234)).toBe('1.23g');
-		expect(M.formatGrams(12.6)).toBe('13g');
+describe('formatGrams', () => {
+	it.each([
+		[0, '0g'], [0.002, '0.01g'], [0.005, '0.01g'], [0.0523, '0.05g'],
+		[1.005, '1.01g'], [1.234, '1.23g'], [1.236, '1.24g'], [12.6, '12.6g'], [10, '10g']
+	])('rounds %s to hundredths for display only', (grams, display) => {
+		expect(M.formatGrams(grams)).toBe(display);
 	});
 });
 

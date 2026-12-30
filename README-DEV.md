@@ -6,7 +6,7 @@ The updater requires authenticated key provisioning. Run
 
 ## Setup
 
-This guide covers plugin 2.26.7 and database schema 2.1.0.
+This guide covers plugin 2.27.0 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3, Node.js 22.12 or later in the 22.x line, Composer 2 and npm.
@@ -165,6 +165,45 @@ Public catalog GET responses require revalidation before reuse. Admin
 responses use `private, no-store`. Unfiltered active lists can reuse
 five-minute REST transients keyed by the model cache version. Filters
 bypass persistent list caching in both the REST and model layers.
+
+### Equivalent amounts and product service
+
+Catalog responses add numeric `equivalentMcgPerG` on strains and
+`equivalentMcgPerPiece` on edibles. Each uses the calculator rule
+`psilocybin + 1.4 × psilocin`. The strain fields `activeMcgPerG` and
+`totalMcgPerG` retain the raw active sum and the all-compound sum respectively.
+The edible model’s legacy `total_mg` remains the all-compound sum per piece.
+These changes require no data migration. Existing QR payloads retain raw values.
+
+`ADC_Product_Service` exposes static PHP methods for trusted callers.
+Every method can return a `WP_Error`. Callers are responsible for authorization
+and for binding approval to the entire input and plan. No HTTP writer is added.
+
+- `equivalent($psilocybin, $psilocin)` returns a plain decimal string. Supply
+  nonnegative integers or decimal strings on the same basis. A single empty
+  string or null contributes zero. A missing pair fails.
+- `estimate($reading, $target, $equivalent)` returns
+  `reading × target / equivalent` with up to 24 places after the decimal
+  point. The divisor must be positive. Both decimal methods require BCMath.
+  The regular calculator and catalog API work without this extension.
+- `preflight($type, $data, $code = '')` reads the catalog and checks that the
+  published calculator page enables the requested panel. Use `strain` or
+  `edible`, a name, optional batch_number, and whole compound amounts per gram
+  or per piece. Strains accept a category slug. Edibles require a positive
+  whole pieces_per_package and accept a brand and product_type slug.
+  Supply an existing code only to check its identity. A new plan has
+  `action=create`, with empty `code` and `url`. A unique active match has
+  `action=reuse`, the stored code and its public URL. Inactive-only and
+  ambiguous matches fail.
+- `register($type, $data, $expected)` requires the exact plan. It repeats
+  preflight under the catalog lock, calls the model to create any new
+  product, then checks the active record after unlocking. Successful calls
+  return a reuse plan. If verification fails, run preflight again to find
+  any saved product before retrying. Neither method opens links or records
+  visits. New catalog codes must fit the 20-character storage limit.
+
+The common fixtures in `tests/fixtures/equivalents.json` cover the two raw
+readings, the exact equivalent and the ceiling in whole micrograms.
 
 ### QR failures
 

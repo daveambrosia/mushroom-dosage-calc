@@ -404,8 +404,8 @@ class ADC_Edibles {
 
 		// Same format rule as ADC_Strains::validate() — short_code reaches
 		// public HTML attributes and can arrive via approved submissions.
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,50}$/', $data['short_code'] ) ) {
-			return new WP_Error( 'validation_error', 'Short code may only contain letters, numbers, and dashes (max 50 characters)' );
+		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $data['short_code'] ) ) {
+			return new WP_Error( 'validation_error', 'Short code may only contain letters, numbers, and dashes (max 20 characters)' );
 		}
 
 		if ( empty( $data['product_type'] ) ) {
@@ -496,21 +496,22 @@ class ADC_Edibles {
 	 */
 	public static function format_for_api( $edible ) {
 		return array(
-			'id'               => intval( $edible['id'] ),
-			'shortCode'        => $edible['short_code'],
-			'name'             => $edible['name'],
-			'brand'            => $edible['brand'],
-			'productType'      => $edible['product_type'],
-			'batchNumber'      => $edible['batch_number'],
-			'piecesPerPackage' => intval( $edible['pieces_per_package'] ),
+			'id'                    => intval( $edible['id'] ),
+			'shortCode'             => $edible['short_code'],
+			'name'                  => $edible['name'],
+			'brand'                 => $edible['brand'],
+			'productType'           => $edible['product_type'],
+			'batchNumber'           => $edible['batch_number'],
+			'equivalentMcgPerPiece' => ADC_Product_Service::stored_equivalent( $edible ),
+			'piecesPerPackage'      => intval( $edible['pieces_per_package'] ),
 			// Compound values in mcg per piece
-			'psilocybin'       => intval( $edible['psilocybin'] ),
-			'psilocin'         => intval( $edible['psilocin'] ),
-			'norpsilocin'      => intval( $edible['norpsilocin'] ),
-			'baeocystin'       => intval( $edible['baeocystin'] ),
-			'norbaeocystin'    => intval( $edible['norbaeocystin'] ),
-			'aeruginascin'     => intval( $edible['aeruginascin'] ),
-			'imageUrl'         => $edible['image_id'] ? wp_get_attachment_url( $edible['image_id'] ) : null,
+			'psilocybin'            => intval( $edible['psilocybin'] ),
+			'psilocin'              => intval( $edible['psilocin'] ),
+			'norpsilocin'           => intval( $edible['norpsilocin'] ),
+			'baeocystin'            => intval( $edible['baeocystin'] ),
+			'norbaeocystin'         => intval( $edible['norbaeocystin'] ),
+			'aeruginascin'          => intval( $edible['aeruginascin'] ),
+			'imageUrl'              => $edible['image_id'] ? wp_get_attachment_url( $edible['image_id'] ) : null,
 		);
 	}
 }

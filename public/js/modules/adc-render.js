@@ -206,7 +206,6 @@
         const strain = getCurrentStrain();
         if (!strain) { elements.strainPotency.innerHTML = ''; elements.strainPotency.style.display = 'none'; return; }
         elements.strainPotency.style.display = '';
-        const total = getTotalPsilocybin(strain);
         const compounds = [
             { name: 'Psilocybin', value: strain.psilocybin }, { name: 'Psilocin', value: strain.psilocin },
             { name: 'Norpsilocin', value: strain.norpsilocin }, { name: 'Baeocystin', value: strain.baeocystin },
@@ -217,7 +216,7 @@
             `<div class="adc-tryptamine-row"><span class="adc-compound-name">${c.name}:</span><span class="adc-compound-value">${formatNumber(c.value)} mcg/g</span></div>`
         ).join('');
         // Total row using same pattern, with updated label
-        const totalRow = `<div class="adc-tryptamine-row"><span class="adc-compound-name">Total (Psilocybin + Psilocin):</span><span class="adc-compound-value">${formatNumber(total)} mcg/g</span></div>`;
+        const totalRow = `<div class="adc-tryptamine-row"><span class="adc-compound-name">Psilocybin equivalent:</span><span class="adc-compound-value">${formatEquivalent(strain)} mcg/g</span></div>`;
         // Wrap in adc-tryptamine-breakdown.visible so it uses the same 2-col grid layout
         elements.strainPotency.innerHTML = `<div class="adc-tryptamine-breakdown visible">${compoundRows}${totalRow}</div>`;
     }
@@ -243,9 +242,7 @@
         if (edible.norbaeocystin) html += `<div class="adc-edible-info-row"><span>Norbaeocystin:</span><span>${formatNumber(edible.norbaeocystin)} mcg</span></div>`;
         if (edible.aeruginascin) html += `<div class="adc-edible-info-row"><span>Aeruginascin:</span><span>${formatNumber(edible.aeruginascin)} mcg</span></div>`;
         
-        // Total Psilo = psilocybin + psilocin per piece
-        const totalPsilo = (edible.psilocybin || 0) + (edible.psilocin || 0);
-        html += `<div class="adc-edible-info-row total"><span>Total Psilo:</span><span>${formatNumber(totalPsilo)} mcg</span></div>`;
+        html += `<div class="adc-edible-info-row total"><span>Psilocybin equivalent:</span><span>${formatEquivalent(edible)} mcg</span></div>`;
         
         elements.edibleInfo.innerHTML = html;
     }
@@ -261,12 +258,12 @@
                     <div class="adc-level-name">
                         <span class="adc-level-icon" aria-hidden="true">${level.icon}</span>
                         <span class="adc-level-name-text">${level.name}</span>
-                        <span class="adc-level-mcg-inline" aria-hidden="true"><span class="adc-nowrap"><b>ACTIVE:</b> ${formatNumber(mcgMin)}–${formatNumber(mcgMax)} mcg</span> <span class="adc-collapse-sep">·</span> <span class="adc-nowrap">${doseLabelShort ? '<b>' + doseLabelShort + ':</b> ' : ''}${doseMin} – ${doseMax}</span></span>
+                        <span class="adc-level-mcg-inline" aria-hidden="true"><span class="adc-nowrap"><b>EQUIV.:</b> ${formatNumber(mcgMin)}–${formatNumber(mcgMax)} mcg</span> <span class="adc-collapse-sep">·</span> <span class="adc-nowrap">${doseLabelShort ? '<b>' + doseLabelShort + ':</b> ' : ''}${doseMin} – ${doseMax}</span></span>
                         <button type="button" class="adc-level-collapse-btn" aria-expanded="true" aria-label="Collapse ${level.name}">&#9662;</button>
                     </div>
                     <div class="adc-dose-info">
                         <div class="adc-dosage">${doseLabel ? '<span class="adc-dose-label"><b>' + doseLabel + ':</b></span> ' : ''}<span class="adc-nowrap">${doseMin} – ${doseMax}</span></div>
-                        <div class="adc-psilocybin-range"><b>ACTIVE:</b> <span class="adc-nowrap">${formatNumber(mcgMin)} – ${formatNumber(mcgMax)} mcg</span></div>
+                        <div class="adc-psilocybin-range"><b>EQUIV.:</b> <span class="adc-nowrap">${formatNumber(mcgMin)} – ${formatNumber(mcgMax)} mcg</span></div>
                     </div>
                 </div>
             </div>
@@ -453,24 +450,12 @@
             return;
         }
         if (elements.converterSection) elements.converterSection.style.display = '';
-        elements.converterStrain.textContent = `Using: ${strain.name} (${formatNumber(getTotalPsilocybin(strain))} mcg/g)`;
+        elements.converterStrain.textContent = `Using: ${strain.name} (${formatEquivalent(strain)} mcg/g)`;
         
-        // Recalculate conversion when strain changes (if there's a value entered)
-        const mcgVal = parseFloat(elements.mcgInput?.value) || 0;
-        const gramsVal = parseFloat(elements.gramsInput?.value) || 0;
-        const total = getTotalPsilocybin(strain);
-        
-        if (mcgVal > 0) {
-            // Recalculate grams from mcg
-            const newGrams = mcgVal / total;
-            if (elements.gramsInput) elements.gramsInput.value = newGrams > 0 ? newGrams.toFixed(3) : '';
-            updateConverterBreakdown(newGrams);
-        } else if (gramsVal > 0) {
-            // Recalculate mcg from grams
-            const newMcg = gramsVal * total;
-            if (elements.mcgInput) elements.mcgInput.value = newMcg > 0 ? Math.round(newMcg) : '';
-            updateConverterBreakdown(gramsVal);
-        }
+        // Always recalculate from the field the user edited. The other
+        // field is a rounded display and must never become an input here.
+        if (state.converterSource === 'grams') handleConverterGrams();
+        else handleConverterMcg();
     }
 
     function updateStrainControls() {

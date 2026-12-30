@@ -365,9 +365,12 @@ class ADC_QR_Handler {
 	}
 
 	/**
-	 * Get the URL of the calculator page
+	 * Get the URL of the calculator page.
+	 *
+	 * @param string $required_type Require a public, enabled panel for new links.
+	 * @return string Empty if a required panel is unavailable.
 	 */
-	public static function get_calculator_page_url() {
+	public static function get_calculator_page_url( $required_type = '' ) {
 		// Try to find page with the calculator shortcode. Matches
 		// [dosage_calculator] and [dosage_calculator_qr_maker] via the shared
 		// prefix; excludes the maker page below so QR destinations resolve to
@@ -375,7 +378,7 @@ class ADC_QR_Handler {
 		global $wpdb;
 		$like_dosage = '%' . $wpdb->esc_like( '[dosage_calculator' ) . '%';
 		$like_maker  = '%' . $wpdb->esc_like( '[dosage_calculator_qr_maker' ) . '%';
-		$page_id     = $wpdb->get_var(
+		$count       = $wpdb->query(
 			$wpdb->prepare(
 				"SELECT ID FROM {$wpdb->posts}
              WHERE post_type = 'page'
@@ -388,8 +391,22 @@ class ADC_QR_Handler {
 			)
 		);
 
+		$page_id = 1 === $count ? $wpdb->last_result[0]->ID : null;
+		// The old redirect fallback remains available for existing codes.
+		// A caller preparing a new link can insist on a real calculator.
+		if ( '' !== $required_type ) {
+			$page = $page_id ? get_post( $page_id ) : null;
+			if ( ! $page || '' !== $page->post_password || ! preg_match( '/' . get_shortcode_regex( array( 'dosage_calculator' ) ) . '/s', $page->post_content, $match ) || ( '[' === $match[1] && ']' === $match[6] ) ) {
+				return '';
+			}
+			$atts = shortcode_parse_atts( $match[3] );
+			$key  = 'edible' === $required_type ? 'show_edibles' : 'show_mushrooms';
+			if ( ! filter_var( $atts[ $key ] ?? ADC_DB::get_setting( $key, true ), FILTER_VALIDATE_BOOLEAN ) ) {
+				return '';
+			}
+		}
 		if ( $page_id ) {
-			return get_permalink( $page_id );
+			return (string) get_permalink( $page_id );
 		}
 
 		// Fall back to home URL

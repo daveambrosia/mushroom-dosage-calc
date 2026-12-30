@@ -79,7 +79,9 @@ class Test_ADC_Assets extends WP_UnitTestCase {
 			adc()->enqueue_calculator_assets( $maker );
 			$config = $wp_scripts->get_data( 'adc-maker-qr', 'data' );
 			$this->assertSame( $maker, wp_script_is( 'adc-maker-qr-page', 'enqueued' ) );
-			$this->assertStringContainsString( get_permalink( $page_id ), $config );
+			// WordPress versions differ on escaping slashes in localized JSON.
+			$this->assertSame( 1, preg_match( '/var adcMakerQr = (.*);/', $config, $match ) );
+			$this->assertSame( get_permalink( $page_id ), json_decode( $match[1], true )['calculatorUrl'] );
 			$this->assertSame(
 				array( 1, 0, 1, 1 ),
 				array( $cold, $queries - $cold, substr_count( $config, 'var adcMakerQr =' ), substr_count( $wp_scripts->get_data( 'adc-calculator', 'data' ), 'var adcData =' ) ),

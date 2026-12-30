@@ -1,5 +1,11 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.27.0 — 2026-12-30
+
+- Use psilocybin plus 1.4 times psilocin for calculator results and conversions. Expose equivalent values separately in the REST catalog and preserve raw totals and potency filters.
+- Display grams to hundredths and keep edible quantities in reduced eighths. The converter now recalculates from the last edited field.
+- Add a PHP service for exact decimal conversions, read-only product matching and locked registration with active record verification. Reject short codes longer than the catalog’s 20-character limit.
+
 ## 2.26.7 — 2026-12-19
 
 - Search **Edible Product** by name, brand or printed code in a scrollable list that highlights the current choice.

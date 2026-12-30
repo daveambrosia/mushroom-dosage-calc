@@ -416,8 +416,8 @@ class ADC_Strains {
 		// arrive via the public submit endpoint inside approved submissions —
 		// sanitize_text_field() alone preserves quotes and equals signs, which
 		// is a stored-XSS vector.
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,50}$/', $data['short_code'] ) ) {
-			return new WP_Error( 'validation_error', 'Short code may only contain letters, numbers, and dashes (max 50 characters)' );
+		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $data['short_code'] ) ) {
+			return new WP_Error( 'validation_error', 'Short code may only contain letters, numbers, and dashes (max 20 characters)' );
 		}
 
 		$check = ADC_Catalog_Guard::check( 'strain', $data, $existing['id'] ?? null );
@@ -475,7 +475,7 @@ class ADC_Strains {
 	 * @return array Formatted strain data for API.
 	 */
 	public static function format_for_api( $strain ) {
-		// Active potency: only psilocybin + psilocin are used in dose calculation
+		// Raw active sum for compatibility with existing filters and clients.
 		$active_mcg = intval( $strain['psilocybin'] ) + intval( $strain['psilocin'] );
 
 		// Total all compounds (for display)
@@ -486,12 +486,12 @@ class ADC_Strains {
 					intval( $strain['aeruginascin'] );
 
 		return array(
-			'id'            => intval( $strain['id'] ),
-			'shortCode'     => $strain['short_code'],
-			'name'          => $strain['name'],
-			'category'      => $strain['category'],
-			'batchNumber'   => $strain['batch_number'],
-			'compounds'     => array(
+			'id'                => intval( $strain['id'] ),
+			'shortCode'         => $strain['short_code'],
+			'name'              => $strain['name'],
+			'category'          => $strain['category'],
+			'batchNumber'       => $strain['batch_number'],
+			'compounds'         => array(
 				'psilocybin'    => intval( $strain['psilocybin'] ),
 				'psilocin'      => intval( $strain['psilocin'] ),
 				'norpsilocin'   => intval( $strain['norpsilocin'] ),
@@ -499,8 +499,9 @@ class ADC_Strains {
 				'norbaeocystin' => intval( $strain['norbaeocystin'] ),
 				'aeruginascin'  => intval( $strain['aeruginascin'] ),
 			),
-			'activeMcgPerG' => $active_mcg, // Used for dose calculations (psilocybin + psilocin)
-			'totalMcgPerG'  => $total_mcg,   // All compounds total (for display)
+			'equivalentMcgPerG' => ADC_Product_Service::stored_equivalent( $strain ),
+			'activeMcgPerG'     => $active_mcg, // Unweighted active sum.
+			'totalMcgPerG'      => $total_mcg,   // All compounds total (for display)
 		);
 	}
 }

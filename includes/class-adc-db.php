@@ -94,9 +94,9 @@ class ADC_DB {
 		$strains = self::table( 'strains' );
 		$edibles = self::table( 'edibles' );
 		$pattern = $type_prefix . $prefix . '-%';
-		$max     = $wpdb->get_var(
+		$count   = $wpdb->query(
 			$wpdb->prepare(
-				"SELECT MAX(CAST(SUBSTRING_INDEX(short_code, '-', -1) AS UNSIGNED))
+				"SELECT MAX(CAST(SUBSTRING_INDEX(short_code, '-', -1) AS UNSIGNED)) AS last_code
 				FROM (
 					SELECT short_code FROM $strains WHERE short_code LIKE %s
 					UNION ALL
@@ -107,7 +107,13 @@ class ADC_DB {
 			)
 		);
 
-		$next   = ( $max ? (int) $max : 0 ) + 1;
+		// Let the model reject a missing code rather than restarting the
+		// sequence when the lookup itself failed.
+		if ( 1 !== $count ) {
+			return '';
+		}
+
+		$next   = (int) $wpdb->last_result[0]->last_code + 1;
 		$number = str_pad( (string) $next, 3, '0', STR_PAD_LEFT );
 
 		return $type_prefix . $prefix . '-' . $number;
@@ -147,6 +153,23 @@ class ADC_DB {
 			return new WP_Error( 'validation_error', 'Short code already exists' );
 		}
 		return true;
+	}
+
+	/**
+	 * A shared active code needs a typed URL, even for the preferred catalog.
+	 *
+	 * @param string $type Requested catalog.
+	 * @param string $code Stored short code.
+	 * @return bool|WP_Error
+	 */
+	public static function shared_active_code( $type, $code ) {
+		global $wpdb;
+		$other = self::table( 'edible' === $type ? 'strains' : 'edibles' );
+		$count = $wpdb->query( $wpdb->prepare( "SELECT id FROM $other WHERE short_code = %s AND is_active = 1", $code ) );
+		if ( false === $count ) {
+			return new WP_Error( 'catalog_lookup_failed', 'Could not verify the public code.' );
+		}
+		return $count > 0;
 	}
 
 	/**

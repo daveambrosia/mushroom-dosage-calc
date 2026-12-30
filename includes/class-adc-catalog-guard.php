@@ -101,7 +101,7 @@ final class ADC_Catalog_Guard {
 	 * @param bool   $classify Compare the administrative category or product type.
 	 * @return array
 	 */
-	private static function identity( $type, $row, $classify = true ) {
+	public static function identity( $type, $row, $classify = true ) {
 		$name = self::label( $row['name'] ?? '' );
 		if ( 'strain' === $type ) {
 			// Older labels omit the unit from the final parenthesized quantity.
