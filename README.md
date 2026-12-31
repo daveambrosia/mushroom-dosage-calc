@@ -33,7 +33,7 @@ For educational and spiritual purposes only.
   generate their own codes that open the calculator pre-filled.
 - Admin management of strains and edibles, CSV and Google Sheets import, and a member
   submission queue.
-- Verifies signed GitHub updates when configured with trusted keys.
+- Checks GitHub updates against the release ZIP’s SHA-256 checksum.
 
 ## Choosing a strain or edible
 
@@ -117,13 +117,15 @@ Takes no attributes:
 
 ## Installation
 
-1. Follow the [independent verification procedure](docs/SECURITY.md) before
+1. Follow the [release verification procedure](docs/SECURITY.md) before
    installing a ZIP or upgrading from the legacy updater.
 2. Have the site administrator install and activate the verified package.
 3. Create a page, add `[dosage_calculator]` to it, and publish.
 
-This checkout has no release key pinned. Automatic upgrades remain blocked
-until a trusted key is provisioned. Signed updates need Sodium and ZipArchive.
+The built-in updater requires ZipArchive and a published GitHub release with
+a matching ZIP checksum. Sites running 2.27.1 with updates blocked need one
+direct installation of 2.27.2 or later. Afterward, WordPress can offer newer
+versions using the site's existing update settings.
 
 ## Managing the calculator
 

@@ -22,10 +22,7 @@ class Test_ADC_Update_Security extends WP_UnitTestCase {
 				array(
 					'name'                 => self::FILE,
 					'browser_download_url' => self::URL,
-				),
-				array(
-					'name'                 => self::FILE . '.sig',
-					'browser_download_url' => self::URL . '.sig',
+					'digest'               => 'sha256:' . hash( 'sha256', 'fixture' ),
 				),
 			),
 		);
@@ -43,19 +40,15 @@ class Test_ADC_Update_Security extends WP_UnitTestCase {
 				'body'     => wp_json_encode( $release ),
 			)
 		);
-		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- Encode temporary public keys.
-		$updater = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0', array( base64_encode( random_bytes( 32 ) ) ) );
+		$updater = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0' );
 		$state   = $updater->check_for_update( (object) array( 'checked' => array( self::PLUGIN => '1.0.0' ) ) );
 		$this->assertFalse( isset( $state->response[ self::PLUGIN ] ) );
 		$this->assertFalse( $updater->plugin_info( false, 'plugin_information', (object) array( 'slug' => dirname( self::PLUGIN ) ) ) );
 	}
 
-	/** Both rotated and original trusted keys work. Installation always rechecks bytes. */
+	/** The ZIP alone is sufficient. Installation always rechecks the fresh digest. */
 	public function test_verify_release_download(): void {
-		$key = sodium_crypto_sign_keypair();
-		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- Encode temporary public keys.
-		$keys    = array( base64_encode( random_bytes( 32 ) ), base64_encode( sodium_crypto_sign_publickey( $key ) ) );
-		$updater = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0', $keys );
+		$updater = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0' );
 		$updater->clear_cache();
 		$path    = wp_tempnam();
 		$archive = new ZipArchive();
@@ -64,16 +57,14 @@ class Test_ADC_Update_Security extends WP_UnitTestCase {
 		$archive->close();
 		$bytes = file_get_contents( $path );
 		wp_delete_file( $path );
-		$message   = implode( "\n", array( self::REPO, 'v9.0.0', self::FILE, hash( 'sha256', $bytes ), '' ) );
-		$signature = sodium_crypto_sign_detached( $message, sodium_crypto_sign_secretkey( $key ) );
-		$release   = $this->release();
+		$release                        = $this->release();
+		$release['assets'][0]['digest'] = 'sha256:' . hash( 'sha256', $bytes );
 		add_filter(
 			'pre_http_request',
-			static function ( $result, $args, $url ) use ( &$bytes, &$signature, &$release ) {
+			static function ( $result, $args, $url ) use ( &$bytes, &$release ) {
 				$body = match ( $url ) {
 					self::URL => $bytes,
-					self::URL . '.sig' => $signature,
-					default => wp_json_encode( $release ),
+					'https://api.github.com/repos/' . self::REPO . '/releases/latest' => wp_json_encode( $release ),
 				};
 				return array(
 					'response' => array( 'code' => 200 ),
@@ -95,22 +86,29 @@ class Test_ADC_Update_Security extends WP_UnitTestCase {
 		$this->assertSame( $bytes, file_get_contents( $verified ) );
 		wp_delete_file( $verified );
 		$this->assertWPError( $updater->download( false, self::URL . '?unexpected', null, $extra ) );
-		$revoked = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0', array( $keys[0] ) );
-		$this->assertWPError( $revoked->download( false, self::URL, null, $extra ) );
-		$stale = new ADC_GitHub_Updater( self::PLUGIN, '9.0.0', $keys );
+		$stale = new ADC_GitHub_Updater( self::PLUGIN, '9.0.0' );
 		$this->assertWPError( $stale->download( false, self::URL, null, $extra ) );
-		$bytes .= 'changed';
+		$release['draft'] = true;
 		$this->assertWPError( $updater->download( false, self::URL, null, $extra ) );
-		$bytes     = substr( $bytes, 0, -7 );
-		$signature = random_bytes( 64 );
+		$release['draft']      = false;
+		$release['prerelease'] = true;
 		$this->assertWPError( $updater->download( false, self::URL, null, $extra ) );
-		unset( $release['assets'][1] );
+		$release['prerelease'] = false;
+		$bytes                .= 'changed';
+		$this->assertWPError( $updater->download( false, self::URL, null, $extra ) );
+		$bytes                          = substr( $bytes, 0, -7 );
+		$release['assets'][0]['digest'] = 'sha256:' . str_repeat( '0', 64 );
+		$this->assertWPError( $updater->download( false, self::URL, null, $extra ) );
+		unset( $release['assets'][0]['digest'] );
+		$this->assertWPError( $updater->download( false, self::URL, null, $extra ) );
+		$bytes                          = 'invalid archive';
+		$release['assets'][0]['digest'] = 'sha256:' . hash( 'sha256', $bytes );
 		$this->assertWPError( $updater->download( false, self::URL, null, $extra ) );
 	}
 
-	/** Expired cache entries, missing keys and invalid asset aliases never authorize an offer. */
+	/** Expired cache entries, invalid digests and asset aliases never authorize an offer. */
 	public function test_security_release_cache(): void {
-		$updater = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0', array( str_repeat( 'A', 43 ) . '=' ) );
+		$updater = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0' );
 		$release = $this->release();
 		$args    = (object) array( 'slug' => dirname( self::PLUGIN ) );
 		add_filter( 'pre_http_request', static fn() => new WP_Error( 'offline' ) );
@@ -121,10 +119,20 @@ class Test_ADC_Update_Security extends WP_UnitTestCase {
 		set_transient( 'adc_github_release_cache', $cache );
 		$this->assertFalse( $updater->plugin_info( false, 'plugin_information', $args ) );
 		$cache['time'] = time();
+		array_unshift( $cache['release']['assets'], array( 'name' => 'notes.txt' ) );
 		set_transient( 'adc_github_release_cache', $cache );
 		$this->assertSame( self::URL, $updater->plugin_info( false, 'plugin_information', $args )->download_link );
-		$untrusted = new ADC_GitHub_Updater( self::PLUGIN, '1.0.0', array() );
-		$this->assertFalse( $untrusted->plugin_info( false, 'plugin_information', $args ) );
+		$cache['release'] = $release;
+		foreach ( array( null, array(), 'sha1:invalid', 'sha256:' . str_repeat( 'a', 63 ), 'sha256:' . str_repeat( 'z', 64 ) ) as $digest ) {
+			$cache['release']['assets'][0]['digest'] = $digest;
+			set_transient( 'adc_github_release_cache', $cache );
+			$this->assertFalse( $updater->plugin_info( false, 'plugin_information', $args ) );
+		}
+		$cache['release']             = $release;
+		$cache['release']['assets'][] = $release['assets'][0];
+		set_transient( 'adc_github_release_cache', $cache );
+		$this->assertFalse( $updater->plugin_info( false, 'plugin_information', $args ) );
+		$cache['release'] = $release;
 		foreach ( array( 'v1.0.1', 'vv9.0.0', 'v9.0.0-beta', '9.0.0', array() ) as $tag ) {
 			$cache['release']['tag_name'] = $tag;
 			set_transient( 'adc_github_release_cache', $cache );

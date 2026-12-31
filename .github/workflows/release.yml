@@ -34,23 +34,9 @@ jobs:
           printf '%s  %s\n' "$DIGEST" "$zip" | sha256sum --check
           unzip -tq "$zip"
           unzip -p "$zip" ambrosia-dosage-calculator/ambrosia-dosage-calculator.php | grep -Fx "define( 'ADC_VERSION', '${GITHUB_REF_NAME#v}' );"
-          printf '%s\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$zip" "$DIGEST" > release.txt
-      - name: Sign verified identity with Ed25519
-        env:
-          SIGNING_KEY: ${{ secrets.ADC_ED25519_PEM }}
-          PUBLIC_KEY: ${{ vars.ADC_ED25519_PUBLIC }}
-        run: |
-          set -eo pipefail
-          zip="ambrosia-dosage-calculator-$GITHUB_REF_NAME.zip"
-          openssl pkey -in <(printf '%s' "$SIGNING_KEY") -pubout -out public.pem
-          test -n "$PUBLIC_KEY"
-          [[ "$(openssl pkey -pubin -in public.pem -outform DER | tail -c 32 | base64 -w0)" == "$PUBLIC_KEY" ]]
-          unzip -p "$zip" ambrosia-dosage-calculator/includes/class-adc-github-updater.php | grep -F "'$PUBLIC_KEY'"
-          openssl pkeyutl -sign -rawin -inkey <(printf '%s' "$SIGNING_KEY") -in release.txt -out "$zip.sig"
-          openssl pkeyutl -verify -rawin -pubin -inkey public.pem -in release.txt -sigfile "$zip.sig"
-      - name: Publish signed package
+      - name: Publish verified package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           zip="ambrosia-dosage-calculator-$GITHUB_REF_NAME.zip"
-          gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sig" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          gh release create "$GITHUB_REF_NAME" "$zip" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

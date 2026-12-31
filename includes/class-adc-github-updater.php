@@ -69,10 +69,8 @@ class ADC_GitHub_Updater {
 	 *
 	 * @param string $plugin_basename Plugin basename (e.g. ambrosia-dosage-calculator/ambrosia-dosage-calculator.php).
 	 * @param string $current_version Currently installed version string.
-	 * @param array  $keys Trusted verification keys.
 	 */
-	public function __construct( string $plugin_basename, string $current_version, array $keys = self::TRUSTED_KEYS ) {
-		$this->keys            = $keys;
+	public function __construct( string $plugin_basename, string $current_version ) {
 		$this->plugin_basename = $plugin_basename;
 		$this->current_version = $current_version;
 	}
@@ -86,45 +84,38 @@ class ADC_GitHub_Updater {
 		add_filter( 'upgrader_pre_download', array( $this, 'download' ), PHP_INT_MAX, 4 );
 	}
 
-	/** Only independently authenticated public keys belong here. */
-	private const TRUSTED_KEYS = array();
-	private const REPOSITORY   = 'daveambrosia/mushroom-dosage-calc';
+	private const REPOSITORY = 'daveambrosia/mushroom-dosage-calc';
 
 	/**
-	 * Base64 Ed25519 verification keys.
-	 *
-	 * @var string[]
-	 */
-	private array $keys;
-
-	/**
-	 * Check canonical asset identities before using either cached or fresh data.
+	 * Validate cached or fresh metadata and extract the canonical ZIP digest.
 	 *
 	 * @param mixed $release GitHub API response.
+	 * @return array|null Release with a normalized SHA-256 digest, or null.
 	 */
-	private function valid_release( $release ): bool {
+	private function validate_release( $release ): ?array {
 		if ( ! is_array( $release ) || ! is_string( $release['tag_name'] ?? null ) ||
 			! preg_match( '/^v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}$/D', $release['tag_name'] ) ||
 			false !== ( $release['draft'] ?? null ) || false !== ( $release['prerelease'] ?? null ) ||
 			! is_array( $release['assets'] ?? null ) || ( isset( $release['body'] ) && ! is_string( $release['body'] ) ) ) {
-			return false;
+			return null;
 		}
-		$url = self::package_url( $release['tag_name'] );
-		foreach ( array( $url, $url . '.sig' ) as $expected ) {
-			$found = false;
-			foreach ( $release['assets'] as $asset ) {
-				if ( ( $asset['name'] ?? null ) === basename( $expected ) ) {
-					if ( $found || ( $asset['browser_download_url'] ?? null ) !== $expected ) {
-						return false;
-					}
-					$found = true;
-				}
+		$url    = self::package_url( $release['tag_name'] );
+		$digest = null;
+		foreach ( $release['assets'] as $asset ) {
+			if ( ( $asset['name'] ?? null ) !== basename( $url ) ) {
+				continue;
 			}
-			if ( ! $found ) {
-				return false;
+			if ( null !== $digest || ( $asset['browser_download_url'] ?? null ) !== $url ||
+				! is_string( $asset['digest'] ?? null ) || ! preg_match( '/^sha256:([a-f0-9]{64})$/D', $asset['digest'], $matches ) ) {
+				return null;
 			}
+			$digest = $matches[1];
 		}
-		return true;
+		if ( null === $digest ) {
+			return null;
+		}
+		$release['zip_sha256'] = $digest;
+		return $release;
 	}
 
 	/**
@@ -143,22 +134,25 @@ class ADC_GitHub_Updater {
 	 * @return array|null
 	 */
 	private function get_latest_release( bool $fresh = false ): ?array {
-		if ( ! $this->keys || ! function_exists( 'sodium_crypto_sign_verify_detached' ) || ! class_exists( 'ZipArchive' ) ) {
+		if ( ! class_exists( 'ZipArchive' ) ) {
 			return null;
 		}
 		if ( ! $fresh ) {
 			$cache = get_transient( $this->transient_key );
 			if ( is_array( $cache ) && is_int( $cache['time'] ?? null ) && $cache['time'] <= time() &&
-				$cache['time'] > time() - $this->cache_ttl && $this->valid_release( $cache['release'] ?? null ) ) {
-				return $cache['release'];
+				$cache['time'] > time() - $this->cache_ttl ) {
+				$cached = $this->validate_release( $cache['release'] ?? null );
+				if ( null !== $cached ) {
+					return $cached;
+				}
 			}
 		}
 		$body = ADC_Remote::read( 'https://api.github.com/repos/' . self::REPOSITORY . '/releases/latest', ADC_Remote::RELEASE );
 		if ( is_wp_error( $body ) ) {
 			return null;
 		}
-		$data = json_decode( $body, true, 32 );
-		if ( ! $this->valid_release( $data ) ) {
+		$data = $this->validate_release( json_decode( $body, true, 32 ) );
+		if ( null === $data ) {
 			return null;
 		}
 		if ( ! $fresh ) {
@@ -175,7 +169,7 @@ class ADC_GitHub_Updater {
 	}
 
 	/**
-	 * Verify the signed release identity before handing any path to WordPress.
+	 * Verify the latest release ZIP against GitHub metadata before handing any path to WordPress.
 	 *
 	 * @param mixed  $reply Previous result.
 	 * @param string $package Requested package.
@@ -187,7 +181,7 @@ class ADC_GitHub_Updater {
 		if ( ( $extra['plugin'] ?? '' ) !== $this->plugin_basename ) {
 			return $reply;
 		}
-		$error   = new WP_Error( 'adc_unverified', 'Calculator update could not be verified. Check the release and trusted keys.' );
+		$error   = new WP_Error( 'adc_unverified', 'Calculator update could not be verified. Check the GitHub release and ZIP checksum.' );
 		$release = $this->get_latest_release( true );
 		if ( ! $release || self::package_url( $release['tag_name'] ) !== $package ) {
 			return $error;
@@ -196,32 +190,19 @@ class ADC_GitHub_Updater {
 		if ( ! version_compare( $version, $this->current_version, '>' ) ) {
 			return $error;
 		}
-		$signature = ADC_Remote::read( $package . '.sig', 64 );
-		if ( ! is_string( $signature ) || 64 !== strlen( $signature ) ) {
-			return $error;
-		}
 		$bytes = ADC_Remote::read( $package, ADC_Remote::PACKAGE );
-		if ( ! is_string( $bytes ) ) {
+		if ( ! is_string( $bytes ) || hash( 'sha256', $bytes ) !== $release['zip_sha256'] ) {
 			return $error;
 		}
-		$digest  = hash( 'sha256', $bytes );
-		$message = implode( "\n", array( self::REPOSITORY, $release['tag_name'], basename( $package ), $digest, '' ) );
-		foreach ( $this->keys as $encoded ) {
-			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Decode the pinned raw public key.
-			$key = base64_decode( $encoded, true );
-			if ( is_string( $key ) && 32 === strlen( $key ) && sodium_crypto_sign_verify_detached( $signature, $message, $key ) ) {
-				$file = wp_tempnam( basename( $package ) );
-				if ( ! $file ) {
-					return $error;
-				}
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Local wp_tempnam file, even with remote WP_Filesystem.
-				if ( strlen( $bytes ) === file_put_contents( $file, $bytes ) && hash_file( 'sha256', $file ) === $digest && $this->valid_archive( $file, $version ) ) {
-					return $file;
-				}
-				wp_delete_file( $file );
-				return $error;
-			}
+		$file = wp_tempnam( basename( $package ) );
+		if ( ! $file ) {
+			return $error;
 		}
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Local wp_tempnam file, even with remote WP_Filesystem.
+		if ( strlen( $bytes ) === file_put_contents( $file, $bytes ) && hash_file( 'sha256', $file ) === $release['zip_sha256'] && $this->valid_archive( $file, $version ) ) {
+			return $file;
+		}
+		wp_delete_file( $file );
 		return $error;
 	}
 
@@ -229,7 +210,7 @@ class ADC_GitHub_Updater {
 	 * Independently check the archive root, paths, file types and plugin version.
 	 *
 	 * @param string $file Temporary archive path.
-	 * @param string $version Signed version.
+	 * @param string $version Expected release version.
 	 */
 	private function valid_archive( string $file, string $version ): bool {
 		$zip = new ZipArchive();

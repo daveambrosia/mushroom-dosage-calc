@@ -1,5 +1,4 @@
 """Local non-publishing checks for the release boundary."""
-import base64
 import hashlib
 import re
 from zipfile import ZipFile, ZipInfo
@@ -24,29 +23,25 @@ class ReleaseSecurity(unittest.TestCase):
             if path.name == "release.yml":
                 build, publish = text.split("\n  publish:")
                 self.assertNotIn("contents: write", build)
-                self.assertNotIn("secrets.", build)
+                self.assertNotIn("secrets.", text)
                 self.assertIn("environment: release", publish)
                 self.assertIn("sha256sum --check", publish)
                 self.assertNotIn("checkout@", publish)
+                self.assertNotIn(".sig", publish)
+                self.assertIn('gh release create "$GITHUB_REF_NAME" "$zip" --repo', publish)
             else:
                 self.assertNotIn("contents: write", text)
 
     def test_offline_promotion(self):
-        # Run only the verification and signing steps against a synthetic ZIP.
+        # Run the verification step without access to a GitHub release.
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        checks, signing, _ = [step.split("\n      - name:")[0]
-                              for step in workflow.split("        run: |\n")[1:]]
+        checks = workflow.split("        run: |\n", 1)[1].split("\n      - name:")[0]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            private = subprocess.check_output(["openssl", "genpkey", "-algorithm", "Ed25519"])
-            public = subprocess.check_output(["openssl", "pkey", "-pubout", "-outform", "DER"],
-                                             input=private)
-            key = base64.b64encode(public[-32:]).decode()
             slug = "ambrosia-dosage-calculator"
             archive = root / f"{slug}-v1.2.3.zip"
             contents = {
                 f"{slug}.php": "define( 'ADC_VERSION', '1.2.3' );",
-                "includes/class-adc-github-updater.php": f"private const TRUSTED_KEYS = array( '{key}' );",
             }
             with ZipFile(archive, "w") as package:
                 for name in (ROOT / "bin/release-files.txt").read_text().splitlines():
@@ -63,14 +58,14 @@ class ReleaseSecurity(unittest.TestCase):
                                       capture_output=True).returncode
 
             self.assertEqual(verify(), 0)
-            subprocess.run(["bash", "-ec", signing], cwd=tmp, check=True, capture_output=True,
-                           env=dict(env, SIGNING_KEY=private.decode(), PUBLIC_KEY=key))
-            self.assertEqual((root / "release.txt").read_text(),
-                             f"{env['GITHUB_REPOSITORY']}\nv1.2.3\n{archive.name}\n{digest}\n")
-            self.assertEqual((root / (archive.name + ".sig")).stat().st_size, 64)
             bootstrap = [sys.executable, "-B", ROOT / "bin/verify-release.py",
-                         root, "v1.2.3", root / "public.pem"]
+                         root, "v1.2.3", digest]
             subprocess.run(bootstrap, check=True, capture_output=True)
+            for bad in ("0" * 64, "", "sha1:no"):
+                self.assertNotEqual(subprocess.run(bootstrap[:-1] + [bad], capture_output=True).returncode, 0)
+            env["GITHUB_SHA"] = "different"
+            self.assertNotEqual(verify(), 0)
+            env["GITHUB_SHA"] = "fixture"
             with archive.open("ab") as stream:
                 stream.write(b"changed")
             self.assertNotEqual(verify(), 0)

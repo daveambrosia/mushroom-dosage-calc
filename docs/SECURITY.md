@@ -1,35 +1,59 @@
 # Security and recovery
 
-## Release gate
+## Release verification
 
-This checkout deliberately contains an empty `TRUSTED_KEYS` list. It offers no updates and refuses upgrades for this plugin through the active verifier. Before the first signed release, the release owner must authenticate the public key independently, add it to `includes/class-adc-github-updater.php`, review the change and rehearse installation. Never use a fixture key for a release.
+### Publishing
 
-### Release owner
+The release owner reviews the commit, workflow and version before pushing a new
+`vX.Y.Z` tag. A tag push starts publication. Protect the release branch, version
+tags, GitHub account and access to the `release` environment. The build runs
+with read-only repository access. The publishing job retrieves that build by
+artifact ID and checks the repository, tag target, ZIP digest, archive integrity
+and version before uploading `ambrosia-dosage-calculator-vX.Y.Z.zip`. The
+workflow uses GitHub’s job token. No signing keys or sidecar files are required.
 
-1. Protect the release branch, version tags and the GitHub `release` environment. Require review of workflow changes and approval by an independent maintainer. Restrict the environment to reviewed release tags. Check these settings on GitHub before granting access to signing material.
-2. Generate an Ed25519 key on an isolated signing system with OpenSSL 3. Keep the private PEM in restricted custody and an encrypted recovery copy under separate control. Provision only the protected environment secret `ADC_ED25519_PEM`. Never put it in the repository, ordinary CI, artifacts, tickets or chat.
-3. Distribute the public PEM and fingerprint through an authenticated channel independent of the release. Compare fingerprints before pinning. Derive the raw 32-byte Ed25519 key in base64 from the verified PEM as shown below. Add it as a quoted string in `TRUSTED_KEYS` and set the environment variable in GitHub's configuration variables as `ADC_ED25519_PUBLIC`.
-4. Review the tag against the plugin version and tested commit. Read-only CI tests the checkout and transfers the verified ZIP by artifact ID with its SHA-256. The separate publication job checks the GitHub tag target, digest, archive, version and signing identity. The detached signature covers four UTF-8 lines, each ending in LF, containing repository, tag, exact ZIP basename and lowercase SHA-256, in that order.
-5. For planned rotation, ship both keys under the old signature. Confirm clients have that verifier before switching signers. Remove the old key in a subsequent reviewed release. For compromise, suspend releases, revoke environment access and remove the compromised key through independently authenticated recovery. Do not trust a transition signed only by a compromised key.
+### WordPress updates
+
+The updater trusts GitHub to serve both release metadata and the matching ZIP.
+It accepts one canonical ZIP for the latest stable release and requires a
+[GitHub asset digest](https://docs.github.com/en/rest/releases/assets) in
+`sha256:` format. Installation refetches metadata, requires a newer version,
+checks downloaded and temporary file bytes, then validates paths, file types,
+unpacked size and the plugin version. Missing digests or ZipArchive block the
+update. WordPress update preferences remain in effect.
+
+A checksum detects a damaged or mismatched download. Someone who controls
+the GitHub release could replace both the file and its checksum. Investigate
+unexpected releases or tag changes before installing. If GitHub access is
+compromised, suspend updates and recover from a separately retained good build.
+
+### First installation, direct upgrades and recovery
+
+Sites running 2.27.1 with an empty trusted key list cannot use that updater to
+install the new one. Deploy the verified 2.27.2 or later package directly once.
+Manual installs and inactive plugins also need explicit verification.
+
+Use the matching reviewed checkout with Python 3.9+ and the expected tag.
+Place the versioned ZIP in a private directory. Use the lowercase SHA-256
+of the plugin ZIP recorded by the build, or read the asset digest from the
+official GitHub release. The Actions artifact wrapper has a different hash.
+For a published release, run the following from the plugin checkout with
+`private_dir` set to the directory containing the ZIP.
 
 ```bash
-openssl pkey -pubin -in trusted-public.pem -outform DER | openssl dgst -sha256
-openssl pkey -pubin -in trusted-public.pem -outform DER | tail -c 32 | base64 -w0
+tag=v2.27.2
+zip="ambrosia-dosage-calculator-$tag.zip"
+digest=$(gh api "repos/daveambrosia/mushroom-dosage-calc/releases/tags/$tag" \
+  --jq ".assets[] | select(.name == \"$zip\") | .digest")
+python3 -B bin/verify-release.py "$private_dir" "$tag" "${digest#sha256:}"
 ```
 
-### First installation, recovery and deployment-owned sites
-
-Use a separate trusted checkout of the matching release to get the verifier and file manifest. Obtain the expected tag and authenticated public PEM independently of the download. Older installations cannot authenticate an update that introduces the verifier. Inactive plugins cannot run WordPress filters, so use this procedure for them too. On multisite, network activate the verifier if updates run from network admin.
-
-Place only the expected ZIP and its sibling `.zip.sig` in a private directory. Run on a trusted machine with Python 3.9+ and OpenSSL 3. Use the independently confirmed tag.
-
-```bash
-python3 -B bin/verify-release.py "$private_dir" "$tag" "$trusted_public_pem"
-```
-
-Stop on any failure. Review the reported digest and ensure the verified bytes remain unchanged. Save a private, restore-tested snapshot with restricted access. Stage the verified archive outside the document root, check the plugin header and key list, run the manifest and smoke checks, then have the deployment owner replace the code and activate it in the correct site or network scope. Check status, public assets and admin access. For recovery, stage a separately verified known-good build with a current key list. Restore only approved data and replay any applicable erasures. Never restore the legacy unsigned updater as a workaround.
-
-WordPress 6.0+ passes the target plugin in the upgrader download hook. The active verifier uses PHP 8.0+, Sodium and ZipArchive. Missing prerequisites prevent an offer and fail installation closed. A manual ZIP upload, filesystem copy or an inactive plugin is outside this filter. Keep these operations with the deployment owner. Signature verification establishes the publisher of the bytes. The latest-release lookup and newer-version check still depend on GitHub for freshness.
+Stop if verification fails. Keep a private, restore-tested snapshot of the
+previous installation. Stage the verified files on the content filesystem,
+check permissions on all directories and files, then replace the plugin
+directory. Check the active version, public assets, catalog and settings.
+If the new installation fails, restore the verified previous build and
+recheck the site. Preserve approved data changes during recovery.
 
 ## Submission privacy
 
@@ -62,7 +86,7 @@ Use **Backup JSON** for catalog recovery. It preserves editorial fields, batch, 
 | Manual body and legacy QR query | 65,536 bytes each | The plugin bounds intake. Configure request limits at the web server too. Only REMOTE_ADDR is used. Configure trusted proxies at the host and check shared-address effects. |
 | Google Sheets CSV | 1 MiB, 5,000 data rows, 64 columns | 30 seconds per request. Start at docs.google.com and allow Google Sheets document download hosts. |
 | GitHub release JSON | 128 KiB | 10 seconds per request to api.github.com. Cache only validated metadata for 12 hours. Installation always refetches. |
-| Release ZIP and detached signature | 8 MiB and 64 bytes | 30 seconds per request. Use the canonical GitHub URL and authorized GitHub asset redirects. Unpacked size is limited to 32 MiB. |
+| Release ZIP | 8 MiB | 30 seconds per request. Use the canonical GitHub URL and authorized GitHub asset redirects. Unpacked size is limited to 32 MiB. |
 
 Each fetch allows at most three redirects and reads one extra byte to detect clipping. Responses must be uncompressed and complete when a length is advertised. Without a length or source digest a cleanly terminated, shorter sheet ending on a valid row is indistinguishable from an intentional smaller export. Review replacement previews and keep recoverable backups. The limits leave headroom over synthetic catalogs, release metadata and the roughly 403 KiB development ZIP. Check representative real catalog sizes before rollout.
 

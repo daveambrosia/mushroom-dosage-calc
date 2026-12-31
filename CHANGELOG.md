@@ -1,5 +1,10 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.27.2 — 2026-12-30
+
+- Publish one verified ZIP per GitHub release. Remove the signing key requirement from publishing, manual verification and WordPress updates.
+- Check the ZIP against GitHub’s SHA-256 digest on every installation through the updater. Existing installations with updates blocked need one direct upgrade.
+
 ## 2.27.1 — 2026-12-30
 
 - Preserve literal percent sequences such as `%20` in product names through catalog registration, duplicate checks and admin edits. Keep punctuation, emoji and literal entity text intact.
@@ -24,7 +29,7 @@
 
 - Redact submission storage failures, limit intake size, keep personal details out of new catalog notes and send reviewers a private queue link.
 - Separate spreadsheet exports from JSON backups. Restore editorial notes and sort order and reject incomplete Sheets downloads.
-- Require signed GitHub releases, restrict workflow permissions and verify vendor inventory before packaging. Follow [the bootstrap procedure](docs/SECURITY.md) before upgrading. Release key provisioning remains pending.
+- Introduced release signing, restricted workflow permissions and added vendor inventory checks. Version 2.27.2 replaces signing with GitHub asset checksum verification.
 
 ## 2.26.4 — 2026-12-18
 

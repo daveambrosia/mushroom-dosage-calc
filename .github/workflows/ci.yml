@@ -40,7 +40,7 @@ jobs:
         with:
           php-version: '8.3'
           tools: composer, wp-cli
-          extensions: bcmath, mysqli, sodium, zip
+          extensions: bcmath, mysqli, zip
           coverage: none
 
       - name: Install Composer dependencies

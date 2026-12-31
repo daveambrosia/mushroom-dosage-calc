@@ -1,12 +1,12 @@
 # Ambrosia Dosage Calculator - Developer Documentation
 
 See [security and recovery](docs/SECURITY.md) before building or installing a release.
-The updater requires authenticated key provisioning. Run
+The updater verifies the ZIP against the GitHub release asset digest. Run
 `python3 tests/packaging/security.py` alongside the archive and bootstrap checks.
 
 ## Setup
 
-This guide covers plugin 2.27.1 and database schema 2.1.0.
+This guide covers plugin 2.27.2 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3, Node.js 22.12 or later in the 22.x line, Composer 2 and npm.
