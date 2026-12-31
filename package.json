@@ -16,7 +16,7 @@
     "@playwright/test": "^1.66.0",
     "csso-cli": "^4.0.2",
     "eslint": "^9.0.0",
-    "jsdom": "^24.0.0",
+    "jsdom": "^27.4.0",
     "terser": "^5.31.0",
     "vitest": "^5.1.2"
   }
