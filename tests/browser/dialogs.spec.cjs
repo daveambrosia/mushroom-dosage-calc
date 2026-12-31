@@ -27,10 +27,10 @@ test('BUG-010 calculator reset retains an opt-out until deliberate opt-in', asyn
     await expect(page.locator('#adc-weight')).toHaveValue('220');
 });
 
-test('BUG-027 calculator shows the existing code and preserves the rejected draft', async ({ page }) => {
+test('BUG-027 calculator hides the existing code and preserves the rejected draft', async ({ page }) => {
     await page.route(/submit/i, route => route.fulfill({
         status: 409,
-        json: { code: 'duplicate_product', message: 'This product already exists. Use short code TEST-001.' },
+        json: { code: 'duplicate_product', message: 'This product is already in the catalog. Search for it by name under Mushroom Strain.', data: { short_code: 'TEST-001' } },
     }));
     await page.locator('[data-action="open-strain-modal"]').click();
     await page.locator('#adc-modal-strain-name').fill('Sample');
@@ -39,7 +39,7 @@ test('BUG-027 calculator shows the existing code and preserves the rejected draf
     await page.locator('#adc-submit-name').fill('Fixture');
     await page.locator('#adc-submit-email').fill('fixture@example.org');
     await page.locator('#adc-submit-btn').click();
-    await expect(page.locator('#adc-dialog-message')).toContainText('TEST-001');
+    await expect(page.locator('#adc-dialog-message')).toHaveText('This product is already in the catalog. Search for it by name under Mushroom Strain.');
     await page.getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.locator('#adc-submit-btn')).toBeEnabled();
     await page.locator('#adc-submit-modal').getByRole('button', { name: 'Cancel' }).click();

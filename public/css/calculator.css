@@ -664,22 +664,12 @@
 	#adc-calculator .adc-product-picker .adc-picker-list button {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
 		width: 100%;
 		min-height: 46px;
 		padding: .625rem 1rem;
-		gap: .75rem;
 		text-align: left;
 		overflow-wrap: anywhere;
 		border-top: 1px solid var(--adc-surface-alt);
-	}
-
-	#adc-calculator .adc-product-picker .adc-picker-list span {
-		font-family: var(--adc-font-mono);
-		font-size: .8125rem;
-		font-weight: 600;
-		max-width: 40%;
-		flex: none;
 	}
 
 	#adc-calculator .adc-product-picker button:hover,

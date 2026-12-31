@@ -2,7 +2,7 @@
  * Searchable product picker — part of calculator.js.
  * Keep the select as the source of grouped options and the native fallback.
  */
-    function initProductPicker(select, kind, title, searchLabel, listLabel, isLoading) {
+    function initProductPicker(select, kind, title, searchBy, listLabel, isLoading) {
         const prefix = 'adc-' + kind;
         const dialog = document.createElement('dialog');
         if (!select || !dialog.showModal) return;
@@ -28,12 +28,12 @@
 
         function updateTrigger() {
             const option = select.selectedOptions[0] || select.options[0];
-            const code = option.dataset.code;
-            currentText.data = option.text + (code ? ' · ' + code : '');
+            currentText.data = option.text;
             trigger.disabled = isLoading();
         }
         updateTrigger();
 
+        const searchLabel = 'Search by ' + searchBy;
         dialog.id = prefix + '-picker';
         dialog.className = 'adc-product-picker';
         dialog.setAttribute('aria-labelledby', prefix + '-picker-title');
@@ -62,8 +62,7 @@
             let heading;
             let count = 0;
             for (const option of select.options) {
-                const code = option.dataset.code || '';
-                if (option.disabled || ![option.text, code].some(text => text.toLowerCase().includes(query))) continue;
+                if (option.disabled || !option.text.toLowerCase().includes(query)) continue;
                 if (option.parentElement !== select && option.parentElement !== group) {
                     group = option.parentElement;
                     heading = document.createElement('div');
@@ -81,18 +80,13 @@
                 row.append(name);
                 if (heading) row.setAttribute('aria-describedby', heading.id);
                 if (option.selected) row.setAttribute('aria-current', 'true');
-                if (code) {
-                    const badge = document.createElement('span');
-                    badge.textContent = code;
-                    row.append(badge);
-                }
                 results.append(row);
                 count++;
             }
             list.replaceChildren(results);
             list.scrollTop = 0;
             status.textContent = count ? count + (count === 1 ? ' result' : ' results')
-                : query ? 'No matches. Try another name or code.' : 'No ' + listLabel.toLowerCase() + ' available.';
+                : query ? 'No matches. Try another ' + searchBy + '.' : 'No ' + listLabel.toLowerCase() + ' available.';
         }
 
         trigger.addEventListener('click', () => {

@@ -44,13 +44,14 @@ it.each(['strain', 'edible'])('keeps %s names searchable after emoji fallback', 
     HTMLDialogElement.prototype.showModal = () => {};
     try {
         (type === 'strain' ? populateStrainSelect : populateEdibleSelect)();
-        const update = initProductPicker(select, type, 'Select', 'Find', 'Products', () => false);
+        const update = initProductPicker(select, type, 'Select', 'name', 'Products', () => false);
         await Promise.resolve();
         expect([...select.querySelectorAll('optgroup option')].map(o => o.text)).toEqual([name, name, name]);
         update();
         await Promise.resolve();
         const trigger = container.querySelector('.adc-product-trigger');
-        expect(trigger.textContent).toBe(name + ' · CAT');
+        expect(trigger.textContent).toBe(name);
+        expect(select.value).toBe('CAT');
         trigger.click();
         const search = container.querySelector('input');
         search.value = '🍄';
@@ -58,7 +59,7 @@ it.each(['strain', 'edible'])('keeps %s names searchable after emoji fallback', 
         await Promise.resolve();
         const rows = container.querySelectorAll('.adc-picker-list button');
         expect(rows).toHaveLength(3);
-        expect(rows[0].textContent).toContain(name);
+        expect(rows[0].textContent).toBe(name);
     } finally {
         observer.disconnect();
         HTMLDialogElement.prototype.showModal = original;

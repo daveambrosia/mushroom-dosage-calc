@@ -353,8 +353,8 @@ class Test_ADC_Catalog_Duplicates extends WP_UnitTestCase {
 		$this->assertWPError( $rejection );
 		$this->assertArrayNotHasKey( 'short_code', $rejection->get_error_data() );
 		$this->assertStringNotContainsString( 'Use short code', $rejection->get_error_message() );
-		$this->assertStringContainsString( self::ORIGINAL, $rejection->get_error_message() );
-		$this->assertStringContainsString( 'short link opens a strain', $rejection->get_error_message() );
+		$this->assertStringNotContainsString( self::ORIGINAL, $rejection->get_error_message() );
+		$this->assertStringContainsString( 'under Edibles', $rejection->get_error_message() );
 		$this->assertSame( $id, ADC_Edibles::update( $id, array( 'is_active' => 0 ) ) );
 		$this->assertSame( 0, (int) ADC_Edibles::get( $id )['is_active'] );
 	}

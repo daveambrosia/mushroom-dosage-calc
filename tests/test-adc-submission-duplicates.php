@@ -119,7 +119,8 @@ class Test_ADC_Submission_Duplicates extends WP_UnitTestCase {
 		$this->assertSame( 'duplicate_product', $body['code'] );
 		if ( $active ) {
 			$this->assertSame( $original['short_code'], $body['data']['short_code'] );
-			$this->assertStringContainsString( $original['short_code'], $body['message'] );
+			$this->assertStringNotContainsString( $original['short_code'], $body['message'] );
+			$this->assertStringContainsString( 'already in the catalog', $body['message'] );
 		} else {
 			$this->assertArrayNotHasKey( 'short_code', $body['data'] );
 			$this->assertStringNotContainsString( $original['short_code'], wp_json_encode( $body ) );
@@ -130,7 +131,7 @@ class Test_ADC_Submission_Duplicates extends WP_UnitTestCase {
 	}
 
 	/** Two active legacy catalogs can share a code. Never suggest an untyped link. */
-	public function test_bug030_public_edible_duplicate_names_the_ambiguous_code_and_product_type(): void {
+	public function test_bug030_public_edible_duplicate_names_the_product_type_without_the_ambiguous_code(): void {
 		global $wpdb;
 		$code = 'SHARED-030';
 		$data = array(
@@ -146,9 +147,9 @@ class Test_ADC_Submission_Duplicates extends WP_UnitTestCase {
 		$response = $this->submit( 'edible', $data );
 		$this->assertSame( 409, $response->get_status() );
 		$body = $response->get_data();
-		$this->assertStringContainsString( $code, $body['message'] );
+		$this->assertStringNotContainsString( $code, $body['message'] );
 		$this->assertStringContainsString( 'Edibles', $body['message'] );
-		$this->assertStringContainsString( 'short link opens a strain', $body['message'] );
+		$this->assertStringNotContainsString( 'short link', $body['message'] );
 		$this->assertArrayNotHasKey( 'short_code', $body['data'] );
 		$this->assertSame( $id, ADC_Edibles::update( $id, array( 'is_active' => 0 ) ) );
 		$hidden = $this->submit( 'edible', $data );

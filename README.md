@@ -38,8 +38,10 @@ For educational and spiritual purposes only.
 ## Choosing a strain or edible
 
 Open **Mushroom Strain** or **Edible Product**. The list opens at your current
-choice. Scroll or type part of a name or printed code. For edibles, you can
-also search by brand. Check the brand and code when products share a name.
+choice. Scroll or type part of a name. You can also search edibles by brand.
+When two catalog labels in the same group match, compare the batch (when
+available) and potency with the package. QR links still select the product
+automatically.
 
 Tap a result or use the arrow keys and Enter. **Clear** restores the full list.
 Close the popup or press Escape to keep your current choice. **Custom (Enter

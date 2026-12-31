@@ -242,22 +242,25 @@ final class ADC_Catalog_Guard {
 			}
 			$matches[] = $product->short_code;
 		}
-		if ( $visitor && 'edible' === $type && $matches ) {
-			// A historical untyped link can open a different active product.
-			// Identify the public edible in prose without giving API clients
-			// a standalone short_code to turn into a misleading link.
-			global $wpdb;
-			$strain = self::active_code( 'strain', $matches[0] );
-			if ( $wpdb->last_error ) {
-				return self::duplicate( '', 0 );
+		if ( $visitor && $matches ) {
+			// Keep unambiguous identifiers available to API clients, never in visitor messages.
+			$details = array( 'status' => 409 );
+			if ( 'edible' === $type ) {
+				// An untyped link for a shared legacy code would open the strain.
+				global $wpdb;
+				$strain = self::active_code( 'strain', $matches[0] );
+				if ( $wpdb->last_error ) {
+					return self::duplicate( '', 0 );
+				}
+				if ( '' === $strain ) {
+					$details['short_code'] = $matches[0];
+				}
+				$message = 'This product is already in the catalog. Search for it by name or brand under Edibles.';
+			} else {
+				$details['short_code'] = $matches[0];
+				$message               = 'This product is already in the catalog. Search for it by name under Mushroom Strain.';
 			}
-			if ( '' !== $strain ) {
-				return new WP_Error(
-					'duplicate_product',
-					sprintf( 'This edible is already in the catalog under code %s. Select it under Edibles. The short link opens a strain with the same code.', $matches[0] ),
-					array( 'status' => 409 )
-				);
-			}
+			return new WP_Error( 'duplicate_product', $message, $details );
 		}
 		return $matches || $hidden ? self::duplicate( $matches[0] ?? '', count( $matches ) ) : true;
 	}

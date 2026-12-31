@@ -84,15 +84,32 @@
         if (!products.length) return;
         const group = document.createElement('optgroup');
         group.label = label;
-        for (const [value, name, code] of products) {
+        for (const [value, name] of products) {
             const option = document.createElement('option');
             option.className = 'wp-exclude-emoji';
             option.value = value;
             option.textContent = name;
-            if (code) option.dataset.code = code;
             group.append(option);
         }
         select.append(group);
+    }
+
+    // Keep the QR identifier in the option value. Distinguish matching labels
+    // within a group using details a visitor can compare with the package.
+    function catalogOptions(products, edible) {
+        const labels = products.map(p => p.name + (edible && p.brand ? ' (' + p.brand + ')' : ''));
+        const counts = new Map();
+        for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1);
+        return products.map((product, index) => {
+            let label = labels[index];
+            if (counts.get(label) > 1) {
+                const batch = String(product.batchNumber || '').trim();
+                if (batch && batch.toLowerCase() !== product.shortCode.toLowerCase()) label += ' · Batch ' + batch;
+                const potency = formatEquivalent(edible ? product : product.compounds);
+                label += ' · ' + potency + (edible ? ' mcg/piece' : ' mcg/g');
+            }
+            return [catalogProductId(product.shortCode), label];
+        });
     }
 
     function populateStrainSelect() {
@@ -107,8 +124,7 @@
         elements.strainSelect.innerHTML = html;
         const grouped = groupBy(state.strains, s => s.category || 'uncategorized');
         for (const [cat, strains] of Object.entries(grouped)) {
-            addProductGroup(elements.strainSelect, formatCategoryLabel(cat),
-                strains.map(s => [catalogProductId(s.shortCode), s.name, s.shortCode]));
+            addProductGroup(elements.strainSelect, formatCategoryLabel(cat), catalogOptions(strains, false));
         }
         addProductGroup(elements.strainSelect, 'Scanned Strains (not verified by the church)',
             Object.entries(state.scannedStrains).map(([id, item]) => [id, scannedLabel(item)]));
@@ -146,8 +162,7 @@
         elements.edibleSelect.innerHTML = html;
         const grouped = groupBy(state.edibles, e => e.productType || 'other');
         for (const [type, edibles] of Object.entries(grouped)) {
-            addProductGroup(elements.edibleSelect, formatCategoryLabel(type),
-                edibles.map(e => [catalogProductId(e.shortCode), e.name + (e.brand ? ' (' + e.brand + ')' : ''), e.shortCode]));
+            addProductGroup(elements.edibleSelect, formatCategoryLabel(type), catalogOptions(edibles, true));
         }
         addProductGroup(elements.edibleSelect, 'Scanned Edibles (not verified by the church)',
             Object.entries(state.scannedEdibles).map(([id, item]) => [id, scannedLabel(item)]));

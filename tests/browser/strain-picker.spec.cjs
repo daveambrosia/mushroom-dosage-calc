@@ -2,7 +2,7 @@ const { test, expect, chooseProduct, productPicker } = require('./fixture.cjs');
 
 // Small fixture catalogs and selectOption() don't exercise finding a strain
 // near the bottom of a long list, or distinguishing two matching names.
-test('strain popup scrolls, filters names and printed codes, and preserves a cancelled choice', async ({ page }) => {
+test('strain popup scrolls, distinguishes namesakes without showing short codes, and preserves a cancelled choice', async ({ page }) => {
     const strains = Array.from({ length: 125 }, (_, i) => ({
         name: i < 123 ? 'Sample ' + i : 'Twin Peak',
         shortCode: 'LOT-' + i, category: 'test', compounds: { psilocybin: 1000 + i, psilocin: 0 },
@@ -12,24 +12,29 @@ test('strain popup scrolls, filters names and printed codes, and preserves a can
     const trigger = page.getByRole('button', { name: /^Mushroom Strain/ });
     await trigger.click({ timeout: 5000 });
     const dialog = page.getByRole('dialog', { name: 'Choose a strain' });
-    const search = dialog.getByRole('searchbox');
+    const search = dialog.getByRole('searchbox', { name: 'Search by name', exact: true });
     await expect(search).toBeFocused();
     const list = dialog.getByRole('region', { name: 'Strains' });
     expect(await list.evaluate(el => el.scrollHeight > el.clientHeight &&
         ['scroll', 'auto'].includes(getComputedStyle(el).overflowY))).toBe(true);
-    await list.getByRole('button', { name: /LOT-124/ }).scrollIntoViewIfNeeded();
+    await expect(search).toHaveAttribute('placeholder', 'Search by name');
+    await expect(list).not.toContainText('LOT-');
+    const twins = list.getByRole('button', { name: /Twin Peak/ });
+    await twins.last().scrollIntoViewIfNeeded();
     await expect(search).toBeInViewport();
     await search.fill(' twin PEAK ');
     await expect(list.getByRole('button')).toHaveCount(2);
-    await list.getByRole('button', { name: /LOT-124/ }).click();
+    await expect(twins.last()).toHaveAccessibleName(/Twin Peak.*1,?124 mcg\/g/);
+    await twins.last().click();
     await expect(trigger).toBeFocused();
     await expect(trigger).toContainText('Twin Peak');
+    await expect(trigger).not.toContainText('LOT-');
     await expect(page.locator('#adc-strain-select')).toHaveValue('LOT-124');
 
     await trigger.click();
     await expect(list.locator('[aria-current="true"]')).toBeInViewport();
-    await search.fill('nothing here');
-    await expect(dialog.getByRole('status')).toContainText('No matches');
+    await search.fill('lot-123');
+    await expect(dialog.getByRole('status')).toHaveText('No matches. Try another name.');
     await dialog.getByRole('button', { name: 'Clear search' }).click();
     await expect(search).toBeFocused();
     await expect(list.getByRole('button', { name: /Sample/ })).toHaveCount(123);
@@ -38,25 +43,31 @@ test('strain popup scrolls, filters names and printed codes, and preserves a can
     await expect(page.locator('#adc-strain-select')).toHaveValue('LOT-124');
 
     await trigger.click();
-    await search.fill('lot-123');
+    await search.fill('twin');
     await search.press('ArrowDown');
-    await expect(list.getByRole('button', { name: /LOT-123/ })).toBeFocused();
+    await expect(twins.first()).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.locator('#adc-strain-select')).toHaveValue('LOT-123');
     await expect(page.locator('#adc-strain-potency')).toContainText(/1,?123 mcg/);
     await page.reload();
     await expect(trigger).toContainText('Twin Peak');
+    await expect(trigger).not.toContainText('LOT-');
     await expect(page.locator('#adc-strain-select')).toHaveValue('LOT-123');
 });
 
 // Selecting an option directly bypassed the whole edible search workflow.
-test('edible popup scrolls, searches duplicate names, brands and codes and keeps per-piece units', async ({ page }, testInfo) => {
+test('edible popup scrolls, searches names and brands without showing short codes and keeps per-piece units', async ({ page }, testInfo) => {
     const edibles = Array.from({ length: 125 }, (_, i) => ({
         id: i + 1, shortCode: 'BAR-' + i, name: i < 123 ? 'Sample ' + i : 'Twin Berry',
         brand: i === 124 ? 'North <Farm>' : 'South', productType: i < 100 ? 'chocolate' : 'gummy',
         piecesPerPackage: 10, psilocybin: i === 123 ? 900 : 1900, psilocin: 100,
         norpsilocin: 0, baeocystin: 0, norbaeocystin: 0, aeruginascin: 0, batchNumber: '', imageUrl: null,
     }));
+    // Identical branded names used to be distinguished only by a QR badge.
+    edibles[120].name = edibles[121].name = 'Same bar';
+    edibles[120].batchNumber = 'Autumn';
+    edibles[121].batchNumber = edibles[121].shortCode;
+    edibles[121].psilocybin = 1400;
     edibles[122].name = 'Long' + 'label'.repeat(22);
     const unitMap = { gummy: 'gummies', chocolate: 'squares' };
     await page.route(/edibles$/, route => route.fulfill({ json: { edibles, unitMap, total: edibles.length } }));
@@ -68,7 +79,7 @@ test('edible popup scrolls, searches duplicate names, brands and codes and keeps
     const trigger = page.getByRole('button', { name: /^Edible Product/ });
     const select = page.locator('#adc-edible-select');
     const dialog = page.getByRole('dialog', { name: 'Choose an edible' });
-    const search = dialog.getByRole('searchbox', { name: /name.*brand.*code/i });
+    const search = dialog.getByRole('searchbox', { name: 'Search by name or brand', exact: true });
     const list = dialog.getByRole('region', { name: 'Edibles' });
     const rows = list.getByRole('button');
     const results = page.locator('#adc-edible-results');
@@ -85,11 +96,16 @@ test('edible popup scrolls, searches duplicate names, brands and codes and keeps
     await rows.last().scrollIntoViewIfNeeded();
     expect(await list.evaluate(el => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth)).toBe(true);
     await expect(search).toBeInViewport();
-    await expect(rows.last()).toContainText('Twin Berry (North <Farm>)');
+    await expect(search).toHaveAttribute('placeholder', 'Search by name or brand');
+    await expect(list).not.toContainText('BAR-');
+    await expect(list.getByRole('button', { name: /Same bar/ })).toHaveText([
+        /Same bar.*Batch Autumn.*2,?040 mcg\/piece/, /Same bar.*1,?540 mcg\/piece/,
+    ]);
+    await expect(rows.last()).toHaveAccessibleName('Twin Berry (North <Farm>)');
     if (testInfo.project.name === 'mobile') await rows.last().tap();
     else await rows.last().click();
     await expect(trigger).toBeFocused();
-    await expect(trigger).toContainText('BAR-124');
+    await expect(trigger).toHaveText('Twin Berry (North <Farm>)');
     await expect(select).toHaveValue('BAR-124');
     await expect(results.locator('.perceivable .adc-dosage')).toHaveText('1 gummy – 4⅞ gummies');
 
@@ -100,13 +116,13 @@ test('edible popup scrolls, searches duplicate names, brands and codes and keeps
     await expect(rows).toHaveCount(2);
     await search.fill('  NoRtH ');
     await expect(rows).toHaveCount(1);
-    await expect(rows).toContainText('BAR-124');
-    await search.fill('missing');
-    await expect(dialog.getByRole('status')).toContainText('No matches');
+    await expect(rows).toHaveText('Twin Berry (North <Farm>)');
+    await search.fill('bar-123');
+    await expect(dialog.getByRole('status')).toHaveText('No matches. Try another name or brand.');
     await dialog.getByRole('button', { name: 'Clear search' }).click();
     await expect(search).toBeFocused();
     await expect(rows).toHaveCount(126);
-    await search.fill('bar-123');
+    await search.fill('north');
     await search.press('Escape');
     await expect(trigger).toBeFocused();
     await trigger.click();
@@ -116,7 +132,7 @@ test('edible popup scrolls, searches duplicate names, brands and codes and keeps
     expect([page.url(), await preferences(), await results.innerHTML()]).toEqual(before);
 
     await trigger.click();
-    await search.fill(' bar-123 ');
+    await search.fill(' Twin Berry (South) ');
     await search.press('ArrowDown');
     await expect(rows).toBeFocused();
     await page.keyboard.press('Enter');
@@ -125,7 +141,7 @@ test('edible popup scrolls, searches duplicate names, brands and codes and keeps
     await expect(results.locator('.perceivable .adc-dosage')).toHaveText('1⅞ gummies – 9⅝ gummies');
     expect(requests).toEqual([]);
     await page.reload();
-    await expect(trigger).toContainText('Twin Berry (South) · BAR-123');
+    await expect(trigger).toHaveText('Twin Berry (South)');
     await expect(select).toHaveValue('BAR-123');
     await expect(results.locator('.perceivable .adc-dosage')).toHaveText('1⅞ gummies – 9⅝ gummies');
 });
@@ -182,6 +198,7 @@ test('native product selects remain usable without modal dialogs', async ({ page
         await expect(select).toBeVisible();
         await expect(productPicker(page, kind)).toHaveCount(0);
         await select.selectOption('QA-' + kind.toUpperCase());
+        await expect(select.locator('option:checked')).toHaveText('Fixture ' + kind);
         await expect(page.locator(kind === 'strain' ? '#adc-strain-potency' : '#adc-edible-info')).toContainText(/4,?700 mcg/);
     }
 });

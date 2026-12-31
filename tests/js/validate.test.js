@@ -132,7 +132,7 @@ describe('submitToChurch', () => {
 	});
 
 	it.each([
-		'This product already exists. Use short code TEST-001.',
+		'This product is already in the catalog. Search for it by name under Mushroom Strain.',
 		'This product is already in the catalog.'
 	])('BUG-027 passes through the duplicate rejection without marking a submission successful', async message => {
 		window.fetch = vi.fn().mockResolvedValue({

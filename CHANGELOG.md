@@ -1,5 +1,10 @@
 # Changelog — Ambrosia Dosage Calculator
 
+## 2.27.3 — 2026-12-30
+
+- Hide QR short codes in public search results, selected products and duplicate submission messages. Search by name or edible brand. Staff can still use codes in WordPress admin.
+- Distinguish identical catalog labels within a group by batch and potency. Keep QR links, saved selections and sharing compatible.
+
 ## 2.27.2 — 2026-12-30
 
 - Publish one verified ZIP per GitHub release. Remove the signing key requirement from publishing, manual verification and WordPress updates.

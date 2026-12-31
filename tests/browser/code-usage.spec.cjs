@@ -11,6 +11,8 @@ test('IMP-008 repeated short code opens reach the calculator without a cached la
     expect(landing.headers()['cache-control'] || '').toContain('no-cache');
     const picker = page.locator('#adc-strain-select');
     await expect(picker).toHaveValue('QA-STRAIN');
+    await expect(page.locator('#adc-strain-trigger')).toHaveText('Fixture strain');
+    await expect(page.locator('#adc-calculator')).not.toContainText(/QA-STRAIN/i);
     const again = await page.reload();
     expect(again.headers()['cache-control'] || '').toContain('no-cache');
     await expect(picker).toHaveValue('QA-STRAIN');
@@ -20,6 +22,8 @@ test('IMP-008 repeated short code opens reach the calculator without a cached la
     const printed = await page.goto(direct.href);
     expect(printed.headers()['cache-control'] || '').toContain('no-cache');
     await expect(page.locator('#adc-edible-select')).toHaveValue('QA-EDIBLE');
+    await expect(page.locator('#adc-edible-trigger')).toHaveText('Fixture edible');
+    await expect(page.locator('#adc-calculator')).not.toContainText(/QA-EDIBLE/i);
 });
 
 // Only the disposable loopback site gets a synthetic admin login. Keep the

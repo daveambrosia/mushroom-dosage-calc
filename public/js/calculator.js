@@ -696,15 +696,32 @@ function cacheElements() {
         if (!products.length) return;
         const group = document.createElement('optgroup');
         group.label = label;
-        for (const [value, name, code] of products) {
+        for (const [value, name] of products) {
             const option = document.createElement('option');
             option.className = 'wp-exclude-emoji';
             option.value = value;
             option.textContent = name;
-            if (code) option.dataset.code = code;
             group.append(option);
         }
         select.append(group);
+    }
+
+    // Keep the QR identifier in the option value. Distinguish matching labels
+    // within a group using details a visitor can compare with the package.
+    function catalogOptions(products, edible) {
+        const labels = products.map(p => p.name + (edible && p.brand ? ' (' + p.brand + ')' : ''));
+        const counts = new Map();
+        for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1);
+        return products.map((product, index) => {
+            let label = labels[index];
+            if (counts.get(label) > 1) {
+                const batch = String(product.batchNumber || '').trim();
+                if (batch && batch.toLowerCase() !== product.shortCode.toLowerCase()) label += ' · Batch ' + batch;
+                const potency = formatEquivalent(edible ? product : product.compounds);
+                label += ' · ' + potency + (edible ? ' mcg/piece' : ' mcg/g');
+            }
+            return [catalogProductId(product.shortCode), label];
+        });
     }
 
     function populateStrainSelect() {
@@ -719,8 +736,7 @@ function cacheElements() {
         elements.strainSelect.innerHTML = html;
         const grouped = groupBy(state.strains, s => s.category || 'uncategorized');
         for (const [cat, strains] of Object.entries(grouped)) {
-            addProductGroup(elements.strainSelect, formatCategoryLabel(cat),
-                strains.map(s => [catalogProductId(s.shortCode), s.name, s.shortCode]));
+            addProductGroup(elements.strainSelect, formatCategoryLabel(cat), catalogOptions(strains, false));
         }
         addProductGroup(elements.strainSelect, 'Scanned Strains (not verified by the church)',
             Object.entries(state.scannedStrains).map(([id, item]) => [id, scannedLabel(item)]));
@@ -758,8 +774,7 @@ function cacheElements() {
         elements.edibleSelect.innerHTML = html;
         const grouped = groupBy(state.edibles, e => e.productType || 'other');
         for (const [type, edibles] of Object.entries(grouped)) {
-            addProductGroup(elements.edibleSelect, formatCategoryLabel(type),
-                edibles.map(e => [catalogProductId(e.shortCode), e.name + (e.brand ? ' (' + e.brand + ')' : ''), e.shortCode]));
+            addProductGroup(elements.edibleSelect, formatCategoryLabel(type), catalogOptions(edibles, true));
         }
         addProductGroup(elements.edibleSelect, 'Scanned Edibles (not verified by the church)',
             Object.entries(state.scannedEdibles).map(([id, item]) => [id, scannedLabel(item)]));
@@ -1124,7 +1139,7 @@ function cacheElements() {
  * Searchable product picker — part of calculator.js.
  * Keep the select as the source of grouped options and the native fallback.
  */
-    function initProductPicker(select, kind, title, searchLabel, listLabel, isLoading) {
+    function initProductPicker(select, kind, title, searchBy, listLabel, isLoading) {
         const prefix = 'adc-' + kind;
         const dialog = document.createElement('dialog');
         if (!select || !dialog.showModal) return;
@@ -1150,12 +1165,12 @@ function cacheElements() {
 
         function updateTrigger() {
             const option = select.selectedOptions[0] || select.options[0];
-            const code = option.dataset.code;
-            currentText.data = option.text + (code ? ' · ' + code : '');
+            currentText.data = option.text;
             trigger.disabled = isLoading();
         }
         updateTrigger();
 
+        const searchLabel = 'Search by ' + searchBy;
         dialog.id = prefix + '-picker';
         dialog.className = 'adc-product-picker';
         dialog.setAttribute('aria-labelledby', prefix + '-picker-title');
@@ -1184,8 +1199,7 @@ function cacheElements() {
             let heading;
             let count = 0;
             for (const option of select.options) {
-                const code = option.dataset.code || '';
-                if (option.disabled || ![option.text, code].some(text => text.toLowerCase().includes(query))) continue;
+                if (option.disabled || !option.text.toLowerCase().includes(query)) continue;
                 if (option.parentElement !== select && option.parentElement !== group) {
                     group = option.parentElement;
                     heading = document.createElement('div');
@@ -1203,18 +1217,13 @@ function cacheElements() {
                 row.append(name);
                 if (heading) row.setAttribute('aria-describedby', heading.id);
                 if (option.selected) row.setAttribute('aria-current', 'true');
-                if (code) {
-                    const badge = document.createElement('span');
-                    badge.textContent = code;
-                    row.append(badge);
-                }
                 results.append(row);
                 count++;
             }
             list.replaceChildren(results);
             list.scrollTop = 0;
             status.textContent = count ? count + (count === 1 ? ' result' : ' results')
-                : query ? 'No matches. Try another name or code.' : 'No ' + listLabel.toLowerCase() + ' available.';
+                : query ? 'No matches. Try another ' + searchBy + '.' : 'No ' + listLabel.toLowerCase() + ' available.';
         }
 
         trigger.addEventListener('click', () => {
@@ -2756,9 +2765,9 @@ function cacheElements() {
         elements.sensitivityInput?.addEventListener('change', handleSensitivityChange);
         elements.sensitivityInput?.addEventListener('blur', handleSensitivityChange);
         elements.updateStrainTrigger = initProductPicker(elements.strainSelect, 'strain',
-            'Choose a strain', 'Search by name or code', 'Strains', () => !state._strainsLoaded && !state.strains.length);
+            'Choose a strain', 'name', 'Strains', () => !state._strainsLoaded && !state.strains.length);
         elements.updateEdibleTrigger = initProductPicker(elements.edibleSelect, 'edible',
-            'Choose an edible', 'Search by name, brand or code', 'Edibles', () => !state._ediblesLoaded && !state.edibles.length);
+            'Choose an edible', 'name or brand', 'Edibles', () => !state._ediblesLoaded && !state.edibles.length);
         elements.strainSelect?.addEventListener('change', handleStrainChange);
         elements.edibleSelect?.addEventListener('change', handleEdibleChange);
         elements.mcgInput?.addEventListener('input', handleConverterMcg);

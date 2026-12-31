@@ -6,7 +6,7 @@ The updater verifies the ZIP against the GitHub release asset digest. Run
 
 ## Setup
 
-This guide covers plugin 2.27.2 and database schema 2.1.0.
+This guide covers plugin 2.27.3 and database schema 2.1.0.
 
 The plugin requires WordPress 6.0+ and PHP 8.0+. For development, use
 PHP 8.3, Node.js 22.12 or later in the 22.x line, Composer 2 and npm.
@@ -234,11 +234,13 @@ Printed codes and the keys for existing local records stay unchanged.
 `adc-product-picker.js` builds a separate dialog for each enabled product
 select. `adc-events.js` supplies labels and loading checks. `adc-render.js`
 refreshes the trigger when options or product details change. Each opening
-reads the grouped options again, including local and scanned products. Only
-catalog options carry a printed `data-code`. Edible labels include the brand
-when available. Filtering runs locally. Only choosing a row dispatches the
-select’s change event. Without modal dialog support the native select stays
-visible.
+reads the grouped options again, including local and scanned products.
+Catalog codes stay in option values for selection, QR links and saved preferences.
+Search filters the visible text only. Edible labels include the brand when
+available. Identical catalog labels within a group include batch details when
+available and the same equivalent potency used in the results. The trigger,
+dialog and native fallback share the same text. Only choosing a row dispatches
+the select’s change event.
 
 Keep potency conversion out of the picker. The REST catalog and saved edibles
 already contain micrograms per piece. The editor and inline inputs take
@@ -271,11 +273,11 @@ place. No schema migration is required.
 
 Check public submissions before queueing and again at approval. The public
 form supplies no admin category or product type, so omit that field from
-the comparison. Duplicate feedback names the oldest matching code visible
-to the caller. An inactive-only match gives visitors a generic message.
-If an active strain shares the matching edible's code, the message shows
-the code and directs the visitor to Edibles. That response omits the
-standalone `short_code` field to avoid suggesting a link to the strain.
+the comparison. Staff duplicate messages identify the existing code. Visitor
+messages suggest looking up the product by name or brand. Unambiguous active
+matches retain `short_code` in the API data. An inactive-only match gives
+visitors a generic message. An edible sharing a code with an active strain
+omits `short_code` to avoid suggesting a link to the strain.
 
 ### Short code opens
 
